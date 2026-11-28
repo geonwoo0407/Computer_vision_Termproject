@@ -2,6 +2,7 @@ numpy>=1.24
 opencv-python>=4.8
 Pillow>=9
 ultralytics>=8.3,<9
+lap>=0.5.12
 matplotlib>=3.6
 
 # Used from stage 2 onward. Remove this line temporarily if installing on a

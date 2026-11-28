@@ -20,10 +20,7 @@ class DetectorDependencyError(RuntimeError):
 
 
 class VisionDetector:
-    """Detect the configured object classes in one RGB frame.
-
-    This class deliberately does not assign tracking IDs or decide seat state.
-    """
+    """Detect objects and optionally keep tracker IDs within one video stream."""
 
     def __init__(
         self,
@@ -32,6 +29,8 @@ class VisionDetector:
         image_size: int = 640,
         device: str = "cpu",
         target_classes: Iterable[str] | None = None,
+        *,
+        tracker: str | None = None,
     ) -> None:
         try:
             from ultralytics import YOLO
@@ -50,6 +49,7 @@ class VisionDetector:
         self.confidence = confidence
         self.image_size = image_size
         self.device = device
+        self.tracker = tracker
 
         names = self.model.names
         self.class_names = dict(names) if isinstance(names, dict) else dict(enumerate(names))
@@ -100,7 +100,7 @@ class VisionDetector:
             raise ValueError("frame must be a non-empty BGR image")
 
         started = time.perf_counter()
-        predictions = self.model.predict(
+        options = dict(
             source=frame,
             conf=self.confidence,
             imgsz=self.image_size,
@@ -108,6 +108,10 @@ class VisionDetector:
             classes=self.class_ids,
             verbose=False,
         )
+        if self.tracker:
+            predictions = self.model.track(**options, persist=True, tracker=self.tracker)
+        else:
+            predictions = self.model.predict(**options)
         inference_ms = (time.perf_counter() - started) * 1000.0
 
         detections: list[dict[str, Any]] = []
@@ -117,9 +121,12 @@ class VisionDetector:
             confidence_values = boxes.conf.detach().cpu().numpy()
             class_values = boxes.cls.detach().cpu().numpy().astype(int)
 
-            for xyxy, score, class_id in zip(
+            track_ids = boxes.id if self.tracker else None
+            if track_ids is not None:
+                track_ids = track_ids.detach().cpu().tolist()
+            for index, (xyxy, score, class_id) in enumerate(zip(
                 xyxy_values, confidence_values, class_values
-            ):
+            )):
                 x1, y1, x2, y2 = (int(round(value)) for value in xyxy.tolist())
                 object_depth = None
                 position_3d = None
@@ -146,6 +153,8 @@ class VisionDetector:
                         "seat_candidates": [],
                     }
                 )
+                if self.tracker:
+                    detections[-1]["track_id"] = int(track_ids[index]) if track_ids is not None else None
 
         height, width = frame.shape[:2]
         return {
@@ -183,6 +192,8 @@ class VisionDetector:
             color = CLASS_COLORS_BGR.get(class_name, (40, 170, 255))
             cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
             label = f"{class_name} {confidence:.2f}"
+            if detection.get("track_id") is not None:
+                label += f" ID {detection['track_id']}"
             if detection.get("depth_m") is not None:
                 label += f" {detection['depth_m']:.2f}m"
             (text_width, text_height), _ = cv2.getTextSize(

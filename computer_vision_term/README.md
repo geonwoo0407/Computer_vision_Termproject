@@ -2,8 +2,8 @@
 
 도서관 좌석 관측을 위한 RGB-D Vision 모듈입니다. RGB 영상과 RealSense
 RGB-D 입력, YOLO 객체 검출, 객체별 거리/카메라 좌표, 좌석 ROI 후보,
-바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. Tracking ID,
-사람-소지품 소유 관계, 최종 좌석 상태는 이 모듈에서 결정하지 않습니다.
+바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. 녹화 영상의 추적 모드는
+객체별 추적 ID를 기록합니다. 소지품의 소유자와 최종 좌석 상태는 별도 로직에서 판단합니다.
 
 ## PC 환경 준비
 
@@ -32,6 +32,50 @@ python -m pip install -r requirements.txt
 ## 실행
 
 `main.py`의 검출·카메라 테스트와 `multiview.py live/demo`는 실행할 때마다 `output/logs/`에 새 JSONL 파일을 만들고 터미널에 경로를 표시합니다. 좌석 모드는 빈자리 기준 촬영 후부터 처리한 프레임을 기록합니다. YOLO 로그에는 카메라 ID와 시리얼, 프레임 번호·시각, 모델과 임계값, 검출 클래스·신뢰도·박스가 들어갑니다. 여섯 자리 모드에서는 `seat_grid`에 자리별 판단도 남습니다. `--jsonl 경로`를 지정하면 해당 경로를 사용하고, 같은 이름이 이미 있으면 같은 폴더에 고유한 이름으로 새 파일을 만듭니다.
+
+### RealSense 원본 녹화, 좌석 보정, 녹화 영상 추적
+
+`recorded_run.py`는 한 카메라씩 녹화합니다. 기존 RealSense Viewer를 닫고 카메라를 USB로
+연결한 뒤, 움직이지 않도록 고정합니다. 아래 명령은 Windows에서 이 폴더에 만든 `.venv`를
+사용하는 예시입니다. 다른 환경에서는 같은 명령의 Python 부분을 `python`으로 바꿉니다.
+
+```powershell
+.\.venv\Scripts\python.exe recorded_run.py record output/practice
+```
+
+미리보기에서 **RECORD**를 누르고, 먼저 사람과 짐이 없는 상판과 의자를 5초 정도 찍습니다.
+카메라 구도를 유지한 채 착석, 이석, 옆자리 짐, 잠깐 가려졌다 다시 나타나는 장면을 이어서
+찍습니다. **STOP**을 누르면 현재 영상이 저장되고 창은 다음 녹화를 기다립니다. 같은 창에서
+**RECORD → STOP**을 반복할 수 있습니다. **R**로도 시작·종료할 수 있고, **Q**로 창을 닫습니다.
+장치가 여러 대 연결되어 있으면 녹화 명령에 `--serial`로 사용할 RealSense를 지정합니다.
+
+녹화마다 `output/practice`, `output/practice_02`, `output/practice_03`처럼 새 폴더가
+자동으로 만들어집니다. 저장 위치는 창과 터미널에 표시됩니다.
+
+- `color.mp4`에 박스나 조작 버튼이 없는 컬러 영상이 저장됩니다.
+- `frames.jsonl`에 0부터 시작하는 영상 프레임 번호, RealSense 타임스탬프, 수신 경과 시간이 남습니다.
+- `recording.json`에 시리얼, 해상도, FPS, RealSense RGB 내부 파라미터와 녹화 완료 여부가 남습니다.
+
+녹화가 끝나면 아래에서 영상 경로를 실제 저장 위치로 바꾸고, `12 13`에 실제 앱 좌석 번호를
+넣어 실행합니다. 옆자리에 짐을 놓는 장면이라면 이용 좌석과 옆자리를 모두 등록합니다.
+
+```powershell
+.\.venv\Scripts\python.exe recorded_run.py calibrate output/practice/color.mp4 --seats 12 13
+.\.venv\Scripts\python.exe recorded_run.py track output/practice/color.mp4
+```
+
+1. **Frame** 슬라이더에서 빈 장면을 고르고 **F**를 누릅니다.
+2. 좌석마다 상판과 착석한 사람이 들어갈 영역의 네 모서리를 둘레 순서로 클릭합니다.
+   **Enter**로 현재 좌석을 확정하고 **R**로 다시 선택할 수 있습니다.
+3. 전체 윤곽을 확인하고 **Enter**를 누르면 같은 폴더에 `color.seats.json`이 저장됩니다.
+4. `track`은 원본 MP4를 처음부터 읽어 좌석 윤곽, YOLO 박스와 BoT-SORT 추적 ID를 표시합니다.
+   `color.tracks.jsonl`에 프레임별 ID, 박스, 좌석 후보를 남기며 **Q**로 멈출 수 있습니다.
+   재실행할 때 로그 이름은 `--jsonl output/practice/second-pass.jsonl`처럼 지정합니다.
+
+**최종 시현**에서는 최종 위치에 카메라를 고정하고 위 순서의 `output/practice`를 모두
+`output/demo-final`로 바꿔 실행합니다. 좌석 설정은 보정한 원본 영상의 SHA-256과 연결되어
+있어 다른 영상에 복사한 보정 파일은 추적 단계에서 거부합니다. 이 흐름은 영상 픽셀에
+좌석 영역을 등록하며, 렌즈 내부 파라미터는 녹화 메타데이터에 기록합니다.
 
 ### 카메라 한 대에서 3열 × 2행 관측하기
 

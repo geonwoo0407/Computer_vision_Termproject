@@ -21,7 +21,7 @@ from seat_fusion import PATCH_CORNERS, SeatFusion, SeatView, observe_view
 from stereo_geometry import load_calibration
 
 
-def select_table(window, frozen, seat):
+def select_table(window, frozen, seat, region=""):
     points = []
 
     def click(event, x, y, flags, userdata):
@@ -31,7 +31,7 @@ def select_table(window, frozen, seat):
     cv2.setMouseCallback(window, click)
     while True:
         preview = frozen.copy()
-        cv2.putText(preview, f"Seat {seat}: click A B C D | Enter: accept | R: redo | Q: quit",
+        cv2.putText(preview, f"Seat {seat}{region}: click A B C D | Enter: accept | R: redo | Q: quit",
                     (5, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (20, 230, 230), 2)
         for label, point in zip("ABCD", points):
             cv2.putText(preview, label, point, cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
@@ -43,7 +43,13 @@ def select_table(window, frozen, seat):
             return points
         if key == ord("r"):
             points.clear()
-        if key in (ord("q"), 27):
+        if key in (ord("q"), ord("Q"), 27):
+            raise KeyboardInterrupt
+        try:
+            visible = cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE)
+        except cv2.error:
+            raise KeyboardInterrupt from None
+        if visible == 0:
             raise KeyboardInterrupt
 
 
