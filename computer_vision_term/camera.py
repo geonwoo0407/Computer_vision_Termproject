@@ -66,7 +66,7 @@ def list_realsense_devices() -> list[RealSenseDeviceInfo]:
         import pyrealsense2 as rs
     except (ImportError, OSError) as exc:
         raise InputSourceError(
-            "pyrealsense2 is not available. Check the current environment first."
+            "pyrealsense2 is not available. See the RealSense setup in README.md."
         ) from exc
 
     try:
@@ -230,7 +230,7 @@ class RealSenseSource:
             import pyrealsense2 as rs
         except (ImportError, OSError) as exc:
             raise InputSourceError(
-                "pyrealsense2 is not available. Install requirements.txt first."
+                "pyrealsense2 is not available. See the RealSense setup in README.md."
             ) from exc
 
         pipeline = rs.pipeline()

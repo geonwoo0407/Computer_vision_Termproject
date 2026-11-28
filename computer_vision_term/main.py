@@ -24,6 +24,9 @@ from seat_roi import SeatROIManager
 from stereo_geometry import load_calibration
 
 
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
+
+
 def load_config(path: str) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8") as config_file:
@@ -42,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run SeatSense detection on RGB video or RealSense RGB-D."
     )
-    parser.add_argument("--config", default="config.json", help="JSON config path")
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="JSON config path")
     parser.add_argument(
         "--list-cameras",
         action="store_true",
@@ -480,7 +483,8 @@ def run(args: argparse.Namespace) -> int:
     finally:
         if output_file is not None:
             output_file.close()
-        cv2.destroyAllWindows()
+        if window_indices or (args.camera_only and not args.no_display):
+            cv2.destroyAllWindows()
 
     print(f"Finished normally. Processed {processed_frames} frame(s).")
     return 0

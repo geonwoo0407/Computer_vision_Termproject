@@ -1,5 +1,6 @@
 #include <BLEDevice.h>
 #include <BLEServer.h>
+#include <atomic>
 
 #include "led_settings.h"
 
@@ -8,7 +9,12 @@ constexpr char COMMAND_UUID[] = "ac1b0d11-1412-4b80-a91f-9c044b6b3d10";
 constexpr char STATUS_UUID[] = "ac1b0d12-1412-4b80-a91f-9c044b6b3d10";
 static_assert(uint32_t(RING_COUNT) * LEDS_PER_RING <= UINT16_MAX, "Pixel count too large");
 
+static_assert(!(LED_TEST_ONLY && LED_POWER_TEST_HOLD), "Choose just one LED test mode");
+constexpr unsigned long HOLD_REFRESH_MS = 1000;
+
 Adafruit_NeoPixel pixels(RING_COUNT * LEDS_PER_RING, LED_DATA_PIN, PIXEL_TYPE);
+bool powerTestActive = false;
+std::atomic<bool> advertisingRestartPending{false};
 
 void setRing(uint8_t ring, bool on) {
   const uint16_t start = uint16_t(ring - 1) * LEDS_PER_RING;
@@ -49,13 +55,22 @@ class RingCommands : public BLECharacteristicCallbacks {
   BLECharacteristic *status_;
 };
 
+class RingServerCallbacks : public BLEServerCallbacks {
+ public:
+  void onDisconnect(BLEServer *) override {
+    // Restart from loop so the BLE task can process advertising events.
+    advertisingRestartPending.store(true, std::memory_order_relaxed);
+  }
+};
+
 void startBle() {
   if (!BLEDevice::init(DEVICE_NAME)) {
     Serial.println("BLE initialization failed.");
     return;
   }
   BLEServer *server = BLEDevice::createServer();
-  server->advertiseOnDisconnect(true);
+  static RingServerCallbacks serverCallbacks;
+  server->setCallbacks(&serverCallbacks);
   BLEService *service = server->createService(SERVICE_UUID);
   BLECharacteristic *command =
       service->createCharacteristic(COMMAND_UUID, BLECharacteristic::PROPERTY_WRITE);
@@ -82,6 +97,12 @@ void setup() {
   pixels.begin();
   pixels.setBrightness(LED_TEST_ONLY ? TEST_BRIGHTNESS : DEMO_BRIGHTNESS);
   pixels.clear();
+  if (LED_POWER_TEST_HOLD) {
+    setRing(1, true);
+    powerTestActive = true;
+    Serial.println("Power test: ring 1 ON continuously.");
+    return;
+  }
   pixels.show();
   if (LED_TEST_ONLY) {
     delay(500);
@@ -94,5 +115,15 @@ void setup() {
 }
 
 void loop() {
-  delay(1000);
+  delay(HOLD_REFRESH_MS);
+  if (powerTestActive) {
+    pixels.show();
+  } else if (advertisingRestartPending.exchange(false, std::memory_order_relaxed)) {
+    if (BLEDevice::getAdvertising()->start()) {
+      Serial.println("SeatSense BLE advertising restarted.");
+    } else {
+      Serial.println("BLE advertising restart failed; retrying.");
+      advertisingRestartPending.store(true, std::memory_order_relaxed);
+    }
+  }
 }

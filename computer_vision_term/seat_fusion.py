@@ -1,4 +1,4 @@
-"""Two-view RGB observations for seats with a shared tabletop and separate chair regions."""
+"""RGB observations for seats with a tabletop and a separate chair region."""
 
 from dataclasses import dataclass
 import math
@@ -110,12 +110,19 @@ def combine(left, right):
     return occupied, belongings
 
 
+def single_view_state(observation):
+    """Use YOLO evidence when no second view can confirm a tabletop change."""
+    if observation.person is None or observation.known_item is None:
+        return None
+    return observation.person, observation.known_item
+
+
 class SeatFusion:
-    """Consume each fresh pair once; missing or uncertain evidence breaks a streak."""
+    """Stabilize fresh single views or pairs of views."""
 
     def __init__(self, serials):
-        if len(serials) != 2 or len(set(serials)) != 2:
-            raise ValueError("Two distinct camera serials are required.")
+        if len(serials) not in (1, 2) or len(set(serials)) != len(serials):
+            raise ValueError("Select one or two distinct camera serials.")
         self.serials = tuple(serials)
         self.frames = {}
         self.last_seen = {}
@@ -129,6 +136,10 @@ class SeatFusion:
         if captured <= self.last_seen.get(serial, -math.inf):
             return {}
         self.last_seen[serial] = captured
+        if len(self.serials) == 1:
+            states = {seat: single_view_state(view) for seat, view in views.items()}
+            return self._stabilize(captured, states)
+
         self.frames[serial] = (captured, views)
         if len(self.frames) < 2:
             return {}
@@ -139,9 +150,13 @@ class SeatFusion:
             return {}
         self.frames.clear()
         stamp = max(first[0], second[0])
+        states = {seat: combine(first[1][seat], second[1][seat])
+                  for seat in first[1].keys() & second[1].keys()}
+        return self._stabilize(stamp, states)
+
+    def _stabilize(self, stamp, states):
         result = {}
-        for seat in first[1].keys() & second[1].keys():
-            state = combine(first[1][seat], second[1][seat])
+        for seat, state in states.items():
             if state is None:
                 self.streaks.pop(seat, None)
                 result[seat] = ("uncertain", None)

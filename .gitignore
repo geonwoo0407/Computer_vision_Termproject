@@ -7,4 +7,6 @@ __pycache__/
 instance/*.db
 instance/*.db-*
 instance/*.secret
+seat_led/config.local.json
+seat_led/firmware/SeatSenseRing/build/
 *.zip

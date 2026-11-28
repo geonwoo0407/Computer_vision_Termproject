@@ -238,6 +238,38 @@ async def follow(url, workers, seat_ids):
             delay = min(2 * delay, 15)
 
 
+async def hold_ring(device, ring, transport, refresh_seconds=1.0, retry_seconds=2.0):
+    """Keep one ring on independently of the app until the command is stopped."""
+    while True:
+        try:
+            async with transport.connect(device, lambda: None) as link:
+                first = True
+                while link.connected:
+                    await link.send(ring, True)
+                    if first:
+                        LOG.info("HOLD_ON device=%s address=%s ring=%s", device.name, device.address, ring)
+                        first = False
+                    await asyncio.sleep(refresh_seconds)
+            LOG.warning("HOLD_RETRY device=%s ring=%s: BLE disconnected", device.name, ring)
+        except BleFailure as exc:
+            LOG.warning("HOLD_RETRY stage=%s device=%s ring=%s error=%s",
+                        exc.stage, device.name, ring, exc)
+        await asyncio.sleep(retry_seconds)
+
+
+async def run_ring_test(device, ring, transport, seconds):
+    """Verify both ESP32 acknowledgements over a single BLE connection."""
+    async with transport.connect(device, lambda: None) as link:
+        try:
+            await link.send(ring, True)
+            LOG.info("TEST_ON_OK device=%s ring=%s hold_seconds=%g", device.name, ring, seconds)
+            await asyncio.sleep(seconds)
+        finally:
+            await link.send(ring, False)
+            LOG.info("TEST_OFF_OK device=%s ring=%s", device.name, ring)
+    LOG.info("TEST_PASS device=%s ring=%s", device.name, ring)
+
+
 async def run(args):
     if args.command == "scan":
         _, scanner = load_bleak()
@@ -249,11 +281,18 @@ async def run(args):
         return
 
     cfg = load_config(args.config)
-    if args.command == "set":
+    if args.command in ("set", "hold", "test-ring"):
         if args.device not in cfg.devices:
             raise ValueError(f"Unknown configured device {args.device!r}")
         device = cfg.devices[args.device]
-        async with BleTransport().connect(device, lambda: None) as link:
+        transport = BleTransport()
+        if args.command == "hold":
+            await hold_ring(device, args.ring, transport)
+            return
+        if args.command == "test-ring":
+            await run_ring_test(device, args.ring, transport, args.seconds)
+            return
+        async with transport.connect(device, lambda: None) as link:
             await link.send(args.ring, args.state == "on")
             LOG.info("SEND_OK device=%s address=%s ring=%s desired=%s",
                      device.name, device.address, args.ring, args.state.upper())
@@ -282,10 +321,14 @@ def main():
     scan = commands.add_parser("scan", help="List ESP32s advertising the SeatSense service")
     scan.add_argument("--timeout", type=float, default=6)
     send = commands.add_parser("set", help="Send one ON/OFF command with an ESP32 acknowledgement")
-    send.add_argument("--config", type=Path, required=True)
-    send.add_argument("--device", required=True)
-    send.add_argument("--ring", type=int, choices=range(1, RING_COUNT + 1), required=True)
+    hold = commands.add_parser("hold", help="Keep one ring on over BLE and reconnect as needed")
+    test_ring = commands.add_parser("test-ring", help="Verify ON and OFF over BLE without the app or camera")
+    for command in (send, hold, test_ring):
+        command.add_argument("--config", type=Path, required=True)
+        command.add_argument("--device", required=True)
+        command.add_argument("--ring", type=int, choices=range(1, RING_COUNT + 1), required=True)
     send.add_argument("state", choices=("on", "off"))
+    test_ring.add_argument("--seconds", type=float, default=10.0, help="Seconds to leave the ring on (default 10)")
     watch = commands.add_parser("watch", help="Subscribe to the app and reconcile the mapped rings")
     watch.add_argument("--config", type=Path, required=True)
     watch.add_argument("--app-url", help="Override the app URL in config")
@@ -293,6 +336,8 @@ def main():
     args = parser.parse_args()
     if args.command == "scan" and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be positive")
+    if args.command == "test-ring" and (not math.isfinite(args.seconds) or args.seconds <= 0):
+        parser.error("--seconds must be positive")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
@@ -303,6 +348,8 @@ def main():
         if args.command == "set":
             LOG.error("FAILED stage=%s device=%s ring=%s desired=%s error=%s",
                       exc.stage, args.device, args.ring, args.state.upper(), exc)
+        elif args.command == "test-ring":
+            LOG.error("TEST_FAILED stage=%s device=%s ring=%s error=%s", exc.stage, args.device, args.ring, exc)
         else:
             LOG.error("FAILED stage=%s error=%s", exc.stage, exc)
         return 1

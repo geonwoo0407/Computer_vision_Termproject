@@ -14,9 +14,9 @@ LED는 **사람이 있고 예약이 없을 때**만 켜집니다. 빈 좌석, �
 
 1. 첫 번째 링의 **LED 소자 개수**를 직접 세거나 구매 페이지에서 확인합니다. 12개
    링이 같은 개수인 구성입니다. [led_settings.h](firmware/SeatSenseRing/led_settings.h)의
-   `LEDS_PER_RING`에 **링 한 개의 LED 개수**를 입력합니다. 예를 들어 한 링에
-   12개라면 값은 `12`입니다. 기본값 `0`에서는 시리얼 안내를 출력하고 DATA 제어를
-   건너뜁니다.
+   `LEDS_PER_RING`에 **링 한 개의 LED 개수**를 입력합니다. 현재 구성은 링당
+   `12`개입니다. 링을 바꾸면 실제 개수도 다시 확인합니다. 값이 `0`이면 시리얼
+   안내를 출력하고 DATA 제어를 건너뜁니다.
 2. GPIO18을 1번 링 **DIN** 쪽에 연결하고, 링의 DOUT→다음 DIN 순서로 1~12번을
    정합니다. 5V 외부 전원과 GND는 각 링에 병렬로 연결하고 ESP32와 LED의 GND를
    공통으로 연결합니다. GPIO18은 DATA 출력입니다. 5V NeoPixel 호환 링에는
@@ -29,7 +29,8 @@ LED는 **사람이 있고 예약이 없을 때**만 켜집니다. 빈 좌석, �
    선택합니다. 라이브러리 매니저에서는 **Adafruit NeoPixel 1.15.6**을 설치합니다.
    BLE 라이브러리는 ESP32 보드 패키지에 포함되어 있습니다. [Espressif 보드 설치 안내](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
 4. [SeatSenseRing.ino](firmware/SeatSenseRing/SeatSenseRing.ino)를 열고
-   `LED_TEST_ONLY = true`를 확인합니다. USB 데이터 케이블로 DevKitC V4를 연결하고,
+   배선 시험을 하려면 `led_settings.h`에서 `LED_TEST_ONLY = true`로 설정합니다.
+   USB 데이터 케이블로 DevKitC V4를 연결하고,
    **Tools → Port**에서 해당 COM 포트를 선택해 **Upload**합니다. 연결이 불안정하면
    **Upload Speed**를 115200으로 설정합니다. 시리얼 모니터도 115200으로 엽니다.
 5. 업로드 후 또는 EN/RESET을 한 번 누르면 전체를 끈 다음, **1번 링만** 낮은
@@ -80,12 +81,33 @@ ESP32가 추가되면 `devices`에 이름과 MAC을 하나 더 등록합니다. 
 1~12이며 다른 장치에서 동일한 번호를 쓸 수 있습니다. 다른 서버에서 Flask를
 실행하면 `app_url`에 해당 서버의 기본 주소를 입력합니다.
 
-먼저 같은 장치에서 링 1을 한 번 켜고 끕니다.
+카메라와 Flask 없이 BLE 동작만 시험하려면 같은 장치의 `watch` 또는 `hold`를
+종료하고 아래 명령을 실행합니다.
+
+```bash
+.venv-linux/bin/python -m seat_led.jetson_led test-ring --config seat_led/config.local.json --device esp32-a --ring 1
+```
+
+링 1을 10초간 켠 뒤 끄며, ESP32가 두 명령을 모두 확인하면 `TEST_PASS`가 나옵니다.
+실제 점등은 링을 보고 확인합니다. 켜진 시간을 바꾸려면 `--seconds 20`처럼 지정합니다.
+
+각 명령을 따로 보내려면 아래처럼 실행합니다.
 
 ```bash
 .venv-linux/bin/python -m seat_led.jetson_led set --config seat_led/config.local.json --device esp32-a --ring 1 on
 .venv-linux/bin/python -m seat_led.jetson_led set --config seat_led/config.local.json --device esp32-a --ring 1 off
 ```
+
+링 1을 계속 켜두고 시험하려면 실행 중인 `watch`를 먼저 Ctrl+C로 종료한 뒤 실행합니다.
+
+```bash
+.venv-linux/bin/python -m seat_led.jetson_led hold --config seat_led/config.local.json --device esp32-a --ring 1
+```
+
+`HOLD_ON`은 ESP32가 ON을 적용했다는 응답입니다. `hold`는 실행 중 같은 ON을
+다시 보내고, 연결이 끊기면 재연결을 시도합니다. Ctrl+C는 명령 재전송만 멈추므로
+링을 끄려면 위의 `set ... off` 명령을 실행합니다. 시험을 끝내고 자동 제어로
+돌아가려면 `hold`를 멈춘 뒤 `watch`를 다시 실행합니다.
 
 이어서 링 독립 제어를 확인합니다. 마지막에는 링 2만 켜져 있어야 합니다.
 

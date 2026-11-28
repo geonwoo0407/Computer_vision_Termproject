@@ -12,6 +12,8 @@ python app.py
 
 브라우저에서 `http://127.0.0.1:5000`을 엽니다. 학생은 **회원가입**에서 학번, 이름, 비밀번호를 등록하면 바로 로그인됩니다. 이후에는 **로그인**에서 학번으로 같은 계정의 예약을 이용합니다. 비로그인 상태에서도 잔여좌석과 배치도를 볼 수 있습니다.
 
+카메라 없이 웹앱과 비전 연동을 시연하거나 Jetson에서 RGB 영상 및 RealSense를 사용하려면 [비전 모듈의 Jetson 실행 방법](computer_vision_term/README.md#jetson-ubuntu-2204--python-310)을 참고하세요.
+
 ## Render에 시험 배포
 
 이 프로젝트에는 Render 배포 설정인 `render.yaml`이 포함되어 있습니다. 배포하면

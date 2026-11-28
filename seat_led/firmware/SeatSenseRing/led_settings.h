@@ -2,10 +2,12 @@
 
 #include <Adafruit_NeoPixel.h>
 
-// Count the pixels on one physical ring. Leave 0 until confirmed.
-constexpr uint16_t LEDS_PER_RING = 0;
+// Number of LED pixels on one physical ring.
+constexpr uint16_t LEDS_PER_RING = 12;
 // First upload: true. After the one-ring test: false to enable BLE.
-constexpr bool LED_TEST_ONLY = true;
+constexpr bool LED_TEST_ONLY = false;
+// Temporary bench mode: keep ring 1 on after a power cycle.
+constexpr bool LED_POWER_TEST_HOLD = false;
 
 constexpr char DEVICE_NAME[] = "SeatSense-A";
 constexpr uint8_t LED_DATA_PIN = 18;

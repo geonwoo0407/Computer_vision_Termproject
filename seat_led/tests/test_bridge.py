@@ -10,7 +10,7 @@ import httpx
 
 from seat_led.ble_transport import BleFailure, BleLink, COMMAND_UUID, STATUS_UUID
 from seat_led.jetson_led import (
-    Device, DeviceWorker, SeatMapping, SeatState, follow, load_config, read_snapshots,
+    Device, DeviceWorker, SeatMapping, SeatState, follow, hold_ring, load_config, read_snapshots, run_ring_test,
 )
 
 
@@ -166,6 +166,25 @@ class DeviceWorkerTests(IsolatedAsyncioTestCase):
 
 
 class ProtocolTests(IsolatedAsyncioTestCase):
+    async def test_ring_test_checks_on_and_off_through_one_connection(self):
+        transport = FakeTransport()
+        device = Device("a", "02:00:00:00:00:01")
+        with self.assertLogs("seat_led") as logs:
+            await run_ring_test(device, 1, transport, seconds=0.01)
+        self.assertEqual(len(transport.connections), 1)
+        self.assertEqual(transport.commands, [((device.address, 1), True), ((device.address, 1), False)])
+        self.assertIn("TEST_PASS", logs.output[-1])
+
+    async def test_ring_test_turns_ring_off_when_cancelled(self):
+        transport = FakeTransport()
+        device = Device("a", "02:00:00:00:00:01")
+        task = asyncio.create_task(run_ring_test(device, 1, transport, seconds=10))
+        await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(transport.commands, [((device.address, 1), True), ((device.address, 1), False)])
+
     async def test_write_acknowledgement_and_rejection(self):
         test = self
 
@@ -191,6 +210,30 @@ class ProtocolTests(IsolatedAsyncioTestCase):
             await link.send(1, True)
         with self.assertRaises(ValueError):
             await link.send(13, True)
+
+    async def test_hold_refreshes_and_reconnects_without_sending_off(self):
+        transport = FakeTransport()
+        device = Device("a", "02:00:00:00:00:01")
+
+        async def wait_until(predicate):
+            async def wait():
+                while not predicate():
+                    await asyncio.sleep(0.005)
+
+            await asyncio.wait_for(wait(), 2)
+
+        task = asyncio.create_task(hold_ring(device, 1, transport, refresh_seconds=0.01, retry_seconds=0.01))
+        try:
+            await wait_until(lambda: len(transport.commands) >= 2)
+            before_drop = len(transport.commands)
+            transport.connections[-1].drop()
+            await wait_until(lambda: len(transport.connections) == 2 and len(transport.commands) > before_drop)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertGreaterEqual(len(transport.commands), 3)
+        self.assertEqual(set(transport.commands), {((device.address, 1), True)})
 
 
 class ConfigTests(TestCase):
