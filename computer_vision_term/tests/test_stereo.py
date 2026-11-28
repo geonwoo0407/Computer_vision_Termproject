@@ -1,12 +1,15 @@
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
 from camera import CameraIntrinsics, FramePacket
-from stereo_board import detect_board, duplicate_pose, validate_calibration, write_report
+from stereo_board import detect_board, duplicate_pose, record_session, replay_session, validate_calibration, write_report
+from stereo_recording import paired_frames, read_setup, review_frames
 from stereo_geometry import (board_points, camera_matrix, fit_stereo,
                              load_calibration, validate_transform)
 
@@ -77,27 +80,80 @@ class StereoTests(unittest.TestCase):
         outer = np.float64([[-1,-1,0],[9,-1,0],[9,6,0],[-1,6,0]]) * .025
         def project(xyz):
             return cv2.projectPoints(xyz, np.zeros(3), np.zeros(3), k, None)[0].reshape(-1,2)
-        samples = []
+        video_pairs, review_keys = [], []
         for i in range(8):
             r = cv2.Rodrigues(np.array([.25*np.sin(i), .3*np.cos(i), .04*i]))[0]
             t = np.array([-.06+.02*np.sin(i), -.04, .63+.035*i])
             pair = []
-            for dx in (0., -.085):
+            for camera, dx in enumerate((0., -.085)):
                 position = t+[dx,0,0]
                 vertices = np.float32(project(outer @ r.T + position))
                 homography = cv2.getPerspectiveTransform(image_edges, vertices)
                 gray = cv2.warpPerspective(board, homography, (640,480), borderValue=230)
-                corners = detect_board(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR), self.pattern)
+                image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+                corners = detect_board(image, self.pattern)
                 self.assertIsNotNone(corners)
-                # The physical A mark plays this role in the operator's frozen preview.
+                # A user would use the mark on the printed board to choose these keys.
                 origin = project(position[None,:])[0]
                 if np.linalg.norm(corners[-1,0]-origin) < np.linalg.norm(corners[0,0]-origin):
-                    corners = corners[::-1].copy()
-                pair.append(corners)
-            samples.append(pair)
-        fit = fit_stereo(self.serials, dict.fromkeys(self.serials,intr), samples, self.pattern,
-                         self.square_mm, dict.fromkeys(self.serials,30), dict.fromkeys(self.serials,.001))
+                    review_keys.append(ord("1") + camera)
+                pair.append(image)
+            review_keys.append(13)
+            video_pairs.append(pair)
+
+        packets = []
+        for n, images in enumerate([video_pairs[0], *video_pairs]):
+            for j, serial in enumerate(self.serials):
+                t = n + j*.01
+                packets.append(FramePacket(images[j], t, serial, n, serial_number=serial,
+                                           intrinsics=intr, received_monotonic=t))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/"practice"
+            args = SimpleNamespace(session=folder, setup_from=None, inner=self.pattern, square_mm=self.square_mm,
+                                   serials=self.serials, config=str(Path(__file__).resolve().parents[1]/"config.json"))
+            sources = [SimpleNamespace(serial=s, fps=30., depth_scale_m=.001) for s in self.serials]
+            with patch("stereo_board.MultiRealSenseSource") as rig, patch("stereo_board.list_realsense_devices",
+                    return_value=[SimpleNamespace(serial_number=s) for s in self.serials]), patch("cv2.imshow"), \
+                    patch("cv2.waitKey", side_effect=[ord("r")] + [ord("f")]*len(video_pairs)):
+                opened = rig.return_value.__enter__.return_value
+                opened.sources = sources
+                opened.frames.return_value = iter(packets)
+                record_session(args)
+            setup = read_setup(folder)
+            saved = list(review_frames(folder, setup, every=4))
+            self.assertEqual([n for n, _ in saved], [1, 5, 9])
+            np.testing.assert_array_equal(saved[-1][1][1], video_pairs[-1][1])
+            replay = SimpleNamespace(session=folder, output=None, inner=None, square_mm=None, every=None)
+            with patch("stereo_board.list_realsense_devices", side_effect=AssertionError("offline")), \
+                    patch("cv2.imshow"), patch("cv2.waitKey", side_effect=review_keys):
+                replay_session(replay)
+            fit = load_calibration(folder/"stereo.json")
+            used = fit.metadata["recording_frames_used"]
+            self.assertGreaterEqual(len(used), 6)
+            self.assertEqual(used, sorted(set(used)))
+            self.assertTrue(set(used) <= set(range(2, 10)))
+            self.assertEqual(fit.metadata["fps"], dict.fromkeys(self.serials, 30))
+            with self.assertRaisesRegex(ValueError, "exists"):
+                replay_session(replay)
+            library = Path(tmp)/"library"
+            args.session, args.setup_from = library, folder
+            args.inner = args.square_mm = args.serials = None
+            with patch("stereo_board.MultiRealSenseSource") as rig, patch("stereo_board.list_realsense_devices",
+                    return_value=[SimpleNamespace(serial_number=s) for s in reversed(self.serials)]), patch("cv2.imshow"), \
+                    patch("cv2.waitKey", side_effect=[ord("r"), ord("f"), ord("q")]):
+                opened = rig.return_value.__enter__.return_value
+                opened.sources = sources
+                opened.frames.return_value = iter(packets)
+                record_session(args)
+            self.assertEqual(read_setup(library), setup)
+            self.assertFalse((library/"stereo.json").exists())
+            self.assertEqual([n for n, _ in review_frames(library, setup, None)], [2])
         np.testing.assert_allclose(fit.cam1_from_cam2[:3,3], [.085,0,0], atol=.003)
+
+    def test_record_discards_stale_frames_and_uses_each_side_once(self):
+        packets = [SimpleNamespace(serial_number=s, received_monotonic=t) for s, t in
+                   [("front", 0.), ("rear", .2), ("rear", .23), ("front", .24), ("front", .25)]]
+        self.assertEqual(list(paired_frames(packets, self.serials)), [(packets[3], packets[2])])
 
     def test_invalid_inputs_and_reversed_pair(self):
         for depth in [0., float("nan"), None]:

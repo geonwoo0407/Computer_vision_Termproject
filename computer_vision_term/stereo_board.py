@@ -1,7 +1,7 @@
 """Interactive RealSense checkerboard capture and independent RGB-D validation."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import csv
 from pathlib import Path
 import sys
@@ -10,13 +10,13 @@ import time
 import cv2
 import numpy as np
 
-from camera import InputSourceError, MultiRealSenseSource, list_realsense_devices
+from camera import CameraIntrinsics, InputSourceError, MultiRealSenseSource, list_realsense_devices
 from main import load_config
 from stereo_geometry import board_points, calculate_3d_distance, camera_matrix, fit_stereo, ideal_pixels, load_calibration
+from stereo_recording import MAX_SKEW_S, VIDEO_FPS, new_recording, paired_frames, read_setup, review_frames, save_frame
 
 
 WINDOW = "SeatSense stereo calibration"
-MAX_SKEW_S = 0.080
 
 
 def detect_board(frame, pattern):
@@ -59,8 +59,7 @@ def label(image, text, point=(8, 24), scale=0.55):
         cv2.putText(image, text, point, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv2.LINE_AA)
 
 
-def review_pair(packets, pattern):
-    frames = [p.frame for p in packets]
+def review_pair(frames, pattern):
     corners = [detect_board(frame, pattern) for frame in frames]
     cols, rows = pattern
     while True:
@@ -79,7 +78,7 @@ def review_pair(packets, pattern):
         if all(points is not None for points in corners):
             hint = "Same physical A and B? Enter: accept   1/2: reorder camera   C: discard   Q: quit"
         else:
-            hint = f"Need {cols}x{rows} inner corners in both views. C: live/reframe   Q: quit/change --inner"
+            hint = f"Need {cols}x{rows} inner corners in both views. C: skip   Q: quit"
         label(preview, hint, (8, preview.shape[0]-12))
         cv2.imshow(WINDOW, preview)
         key = cv2.waitKey(0) & 255
@@ -187,6 +186,95 @@ def validation_report(path, records):
             write_report(path, records)
 
 
+def connected_pair(requested):
+    available = [d.serial_number for d in list_realsense_devices()]
+    serials = tuple(requested if requested else sorted(available))
+    if len(serials) != 2 or len(set(serials)) != 2 or not set(serials).issubset(available):
+        raise ValueError(f"Need two distinct connected cameras. Detected serials: {available}")
+    print(f"Camera 1 (common): {serials[0]} | Camera 2: {serials[1]}", flush=True)
+    return serials
+
+
+def record_session(args):
+    config = load_config(args.config)
+    if args.session.exists():
+        raise ValueError("Choose a new session directory for this camera placement.")
+    setup = read_setup(args.setup_from) if args.setup_from else {}
+    board = config.get("checkerboard", {})
+    pattern = args.inner or setup.get("inner_corners", board.get("inner_corners", [9, 6]))
+    square = args.square_mm if args.square_mm is not None else setup.get("square_mm", board.get("square_mm"))
+    serials = connected_pair(args.serials or setup.get("serials"))
+    if square is None:
+        if not sys.stdin.isatty():
+            raise ValueError("Supply --square-mm with the measured printed square width.")
+        square = float(input("Measured width of one printed square (mm): "))
+    board_points(pattern, square)
+    width, height, fps = (config["realsense_"+k] for k in ("width", "height", "fps"))
+    previous_save, count, marks = -np.inf, 0, 0
+    feedback = ""
+    writer = None
+    with MultiRealSenseSource(list(serials), width=width, height=height, fps=fps) as cameras, ExitStack() as stack:
+        rates = {s.serial: s.fps for s in cameras.sources}
+        scales = {s.serial: s.depth_scale_m for s in cameras.sources}
+        for pair in paired_frames(cameras.frames(), serials):
+            display = cv2.hconcat([p.frame for p in pair])
+            hint = f"REC | {count} pairs | {marks} poses | F: mark pose   Q: finish" if writer else "R: start recording   Q: quit"
+            label(display, hint)
+            if feedback:
+                label(display, feedback, (8, 52))
+            cv2.imshow(WINDOW, display)
+            key = cv2.waitKey(1) & 255
+            if key in (27, ord("q")):
+                break
+            if writer is None:
+                if key != ord("r"):
+                    continue
+                writer, journal = stack.enter_context(new_recording(args.session, pair, pattern, square, rates, scales))
+            stamp = max(p.received_monotonic for p in pair)
+            requested = key == ord("f")
+            marked = False
+            if requested:
+                missing = [str(i) for i, p in enumerate(pair, 1) if detect_board(p.frame, pattern) is None]
+                marked = not missing
+                feedback = (f"Board missing in camera {', '.join(missing)}. Reframe and press F."
+                            if missing else f"Pose {marks+1} marked: both boards detected")
+            if requested or stamp - previous_save >= 1 / VIDEO_FPS:
+                save_frame(writer, journal, pair, marked)
+                previous_save = stamp
+                count += 1
+                marks += int(marked)
+    if count:
+        print(f"Saved {count} RGB pairs, {marks} marked poses to {args.session}", flush=True)
+
+
+def replay_session(args):
+    output = args.output or args.session / "stereo.json"
+    if output.exists():
+        raise ValueError("Calibration output exists. Choose a new --output to fit again.")
+    setup = read_setup(args.session)
+    pattern = args.inner or setup["inner_corners"]
+    square = args.square_mm if args.square_mm is not None else setup["square_mm"]
+    board_points(pattern, square)
+    intrinsics = {s: CameraIntrinsics(**v) for s, v in setup["rgb_intrinsics"].items()}
+    samples, frames = [], []
+    with closing(review_frames(args.session, setup, args.every)) as pairs:
+        for number, images in pairs:
+            print(f"Review pair {number} | {len(samples)} accepted", flush=True)
+            points = review_pair(images, pattern)
+            if points is None:
+                continue
+            if duplicate_pose(samples, points):
+                print("Skipped similar board pose.")
+                continue
+            samples.append(points)
+            frames.append(number)
+    result = fit_stereo(setup["serials"], intrinsics, samples, pattern, square, setup["fps"], setup["depth_scale_m"])
+    result.metadata["recording_frames_used"] = [frames[i-1] for i in result.metadata["accepted_pairs"]]
+    result.save(output)
+    print(f"Saved {output} | {len(result.metadata['accepted_pairs'])}/{len(samples)} poses | "
+          f"RMS {result.metadata['reprojection_rms_px']:.3f} px", flush=True)
+
+
 def run(args):
     config = load_config(args.config)
     settings = config.get("checkerboard", {})
@@ -210,11 +298,7 @@ def run(args):
         if target < 6:
             raise ValueError("Use at least 6 pairs; 20 varied poses are recommended.")
         serials = args.serials
-    available = [d.serial_number for d in list_realsense_devices()]
-    serials = tuple(serials if serials else sorted(available))
-    if len(serials) != 2 or len(set(serials)) != 2 or not set(serials).issubset(available):
-        raise ValueError(f"Need two distinct connected cameras. Detected serials: {available}")
-    print(f"Camera 1 (common): {serials[0]} | Camera 2: {serials[1]}", flush=True)
+    serials = connected_pair(serials)
     width, height, fps = (config["realsense_"+k] for k in ("width","height","fps"))
     samples, records, latest, previous, rates, intrinsics = [], [], {}, {}, {}, {}
     status = "Hold board still, F: freeze both views"
@@ -284,7 +368,7 @@ def run(args):
             if skew > MAX_SKEW_S or time.monotonic()-min(p.received_monotonic for p in pair) > .4:
                 status = "Pair too far apart or stale. Hold still and press F again."
                 continue
-            points = review_pair(pair, pattern)
+            points = review_pair([p.frame for p in pair], pattern)
             latest.clear()
             if points is None:
                 status = "Pair discarded. F: freeze again"
@@ -321,6 +405,18 @@ def main():
     capture.add_argument("--inner", type=int, nargs=2, metavar=("COLS", "ROWS"))
     capture.add_argument("--square-mm", type=float)
     capture.add_argument("--pairs", type=int)
+    record = sub.add_parser("record", help="Record a paired RGB checkerboard video for offline fitting")
+    record.add_argument("session", type=Path)
+    record.add_argument("--serials", nargs=2)
+    record.add_argument("--inner", type=int, nargs=2, metavar=("COLS", "ROWS"))
+    record.add_argument("--square-mm", type=float)
+    record.add_argument("--setup-from", type=Path, help="Reuse board dimensions and camera order from an earlier session")
+    replay = sub.add_parser("replay", help="Review recorded poses and fit without connected cameras")
+    replay.add_argument("session", type=Path)
+    replay.add_argument("--inner", type=int, nargs=2, metavar=("COLS", "ROWS"))
+    replay.add_argument("--square-mm", type=float)
+    replay.add_argument("--output", type=Path, help="New calibration JSON (default: SESSION/stereo.json)")
+    replay.add_argument("--every", type=int, metavar="N", help="Review every Nth pair instead of pose marks")
     validate = sub.add_parser("validate")
     validate.add_argument("file", type=Path)
     validate.add_argument("--csv", type=Path, required=True)
@@ -328,6 +424,10 @@ def main():
     try:
         if args.mode == "pattern":
             print_pattern(args.file, args.inner, args.square_mm)
+        elif args.mode == "record":
+            record_session(args)
+        elif args.mode == "replay":
+            replay_session(args)
         else:
             run(args)
     except (InputSourceError, OSError, ValueError, KeyError, cv2.error) as exc:
