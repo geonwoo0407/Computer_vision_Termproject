@@ -5,6 +5,49 @@ RGB-D 입력, YOLO 객체 검출, 객체별 거리/카메라 좌표, 좌석 ROI 
 바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. Tracking ID,
 사람-소지품 소유 관계, 최종 좌석 상태는 이 모듈에서 결정하지 않습니다.
 
+2D 좌석 관측을 Flask와 Jetson·ESP32 LED에 연동하는 절차는 [좌석 LED 안내](../seat_led/README.md)에 있습니다.
+
+## Windows에서 실행
+
+64비트 Python 3.12가 설치된 Windows에서 PowerShell을 열고 이 README가 있는
+`computer_vision_term` 폴더로 이동합니다. 처음 한 번 `.\setup_windows.cmd`를
+실행하면 이 폴더의 `.venv`에 CPU용 PyTorch, OpenCV, RealSense와 시연용 Flask를 설치합니다.
+RealSense D435/D435i 두 대를 연결한 뒤 `.\run_windows.cmd`를 실행하면 시리얼
+번호 순서대로 `camera_1`, `camera_2`에 배정하고 두 RGB-D 입력으로 YOLO를
+실행합니다. 미리보기 창에서 **Q**로 종료합니다. 자동 선택 모드에서 USB 2로
+연결된 카메라가 있으면 기본 30 FPS를 최대 15 FPS로 낮춥니다.
+YOLO가 처음 실행될 때 기본 모델 `yolo11n.pt`를 내려받으므로 인터넷 연결이 필요합니다.
+
+```powershell
+.\setup_windows.cmd
+.\run_windows.cmd --list-cameras
+.\run_windows.cmd
+.\run_windows.cmd --dual-realsense --camera-only --no-display --max-frames 100
+.\run_windows.cmd --input-type video --source "C:\Videos\sample.mp4" --no-display --max-frames 10 --jsonl output\detections.jsonl
+```
+
+카메라 없이 시연하려면 아래 명령으로 로컬 Flask 앱을 실행합니다. 터미널에
+나오는 관리자 주소와 임시 로그인 정보를 사용한 뒤 Enter를 누르면 시연이 시작됩니다.
+판정 결과만 보려면 두 번째 명령을 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe demo_local.py
+.\.venv\Scripts\python.exe multiview.py demo
+```
+
+카메라 두 대를 직접 고르거나 순서를 지정하려면 `--list-cameras`에 표시된
+시리얼을 `--serials`에 순서대로 적습니다. 아래 숫자는 예시입니다.
+
+```powershell
+.\run_windows.cmd --input-type realsense --serials 948522070995 148522071908 --fps 15
+```
+
+아래의 체커보드, 두 카메라 보정, 상판 실험도 사용할 수 있습니다.
+PowerShell에서 아래 예시의
+`python`은 `.\.venv\Scripts\python.exe`로 바꾸고, 줄 끝의 `\`는 빼고
+한 줄로 입력합니다. 현재 시각이 들어간 파일명은
+`"output/fusion_$(Get-Date -Format yyyyMMdd_HHmmss).jsonl"`처럼 지정합니다.
+
 ## PC 환경 준비
 
 Python 3.10 이상을 권장합니다. 프로젝트 폴더에서 다음 명령을 실행합니다.
@@ -123,7 +166,8 @@ python demo_local.py
 상판 변화 검출·두 시점 결합·앱 API·화면 실시간 갱신은 실제 코드를 실행합니다.
 시연은 기존 Flask 앱을 임시 DB와 임시 비밀번호로 실행합니다. 끝난 뒤 Enter로
 닫습니다. `--seat 138`처럼 시험 번호를 바꿀 수 있습니다. 앱 경로의 기본값은
-`~/Desktop/hello_flask`이며 다른 PC에서는 `--app`과 `--flask-python`으로 지정합니다.
+이 모듈의 상위 폴더(저장소 루트)입니다. 별도로 설치한 Flask 앱이나 Python을 사용하려면
+`--app`과 `--flask-python`으로 지정합니다.
 
 앱 없이 판정만 확인할 때는 `python multiview.py demo`를 실행합니다.
 `--jsonl output/demo.jsonl`을 추가하면 카메라별 사람·소지품 후보, 상판 변화
@@ -155,6 +199,13 @@ python multiview.py live output/reading_room.npz \
 read -rsp 'SeatSense 관리자 비밀번호: ' SEAT_ADMIN_PASSWORD && echo
 export SEAT_ADMIN_PASSWORD
 python multiview.py live output/reading_room.npz --app-url http://127.0.0.1:5000
+```
+
+Windows PowerShell에서는 다음 명령을 사용합니다.
+
+```powershell
+$env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'SeatSense 관리자 비밀번호' -AsSecureString)).Password
+.\.venv\Scripts\python.exe multiview.py live output/reading_room.npz --app-url http://127.0.0.1:5000
 ```
 
 원격 앱에는 HTTPS 주소를 사용합니다. 앱은 `POST /api/action`의

@@ -72,6 +72,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="Two or more RealSense serials for multi-camera input",
     )
+    serial_group.add_argument(
+        "--dual-realsense",
+        action="store_true",
+        help="Use the two connected RealSense RGB-D cameras in serial number order",
+    )
     parser.add_argument("--camera-id", help="Camera identifier included in each result")
     parser.add_argument("--stereo", help="Stereo calibration JSON for common camera-1 XYZ in RGB-D output")
     parser.add_argument("--model", help="Ultralytics model name or local weights path")
@@ -268,15 +273,32 @@ def run(args: argparse.Namespace) -> int:
         return print_realsense_devices()
 
     config = load_config(args.config)
-    input_type = args.input_type or config.get("input_type", "video")
+    input_type = args.input_type or (
+        "realsense" if args.dual_realsense else config.get("input_type", "video")
+    )
     source = parse_source(args.source or str(config.get("source", "0")))
     serial = args.serial or config.get("realsense_serial")
+    serials = args.serials
     camera_id = args.camera_id or config.get("camera_id")
     stereo = load_calibration(args.stereo) if args.stereo else None
     if stereo and (input_type != "realsense" or args.chair_only or args.camera_only):
         raise ValueError("--stereo requires RealSense RGB-D object detection.")
+    dual_devices = []
+    if args.dual_realsense:
+        if input_type != "realsense":
+            raise ValueError("--dual-realsense requires RealSense input")
+        dual_devices = [
+            device for device in list_realsense_devices()
+            if device.has_color_sensor and device.has_depth_sensor
+        ]
+        serials = sorted(device.serial_number for device in dual_devices)
+        if len(serials) != 2:
+            raise InputSourceError(
+                f"Expected two RealSense RGB-D cameras, found {len(serials)}. "
+                "Run --list-cameras to check the connection, or use --serials to select a pair."
+            )
     if stereo:
-        for requested in args.serials or ([serial] if serial else []):
+        for requested in serials or ([serial] if serial else []):
             stereo.get_camera_intrinsics(requested)
 
     if args.camera_only and input_type != "realsense":
@@ -286,17 +308,22 @@ def run(args: argparse.Namespace) -> int:
         width = args.width or int(config.get("realsense_width", 640))
         height = args.height or int(config.get("realsense_height", 480))
         fps = args.fps or int(config.get("realsense_fps", 30))
-        if args.serials:
-            if len(args.serials) < 2:
+        if args.fps is None and fps > 15 and any(
+            device.usb_type.startswith("2") for device in dual_devices
+        ):
+            fps = 15
+            print("Using 15 FPS for the dual RealSense USB 2 connection.", flush=True)
+        if serials:
+            if len(serials) < 2:
                 raise ValueError("--serials requires at least two serial numbers")
             input_source = MultiRealSenseSource(
-                serials=args.serials,
+                serials=serials,
                 width=width,
                 height=height,
                 fps=fps,
                 include_depth=not args.chair_only,
             )
-            input_label = f"RealSense serials={','.join(args.serials)}"
+            input_label = f"RealSense serials={','.join(serials)}"
         else:
             input_source = RealSenseSource(
                 serial=serial,
