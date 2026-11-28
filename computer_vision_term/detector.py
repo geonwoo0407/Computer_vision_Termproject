@@ -183,6 +183,9 @@ class VisionDetector:
             color = CLASS_COLORS_BGR.get(class_name, (40, 170, 255))
             cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
             label = f"{class_name} {confidence:.2f}"
+            if "global_track_id" in detection:
+                identity = detection["global_track_id"] or "?"
+                label = f"{identity}  {label}"
             if detection.get("depth_m") is not None:
                 label += f" {detection['depth_m']:.2f}m"
             (text_width, text_height), _ = cv2.getTextSize(

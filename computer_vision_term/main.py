@@ -64,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Observe one fixed seat using YOLO, an empty RGB reference and timed votes")
     modes.add_argument("--six-seats", action="store_true",
                        help="Observe two rows of three seats in a single fixed RGB view")
+    modes.add_argument("--track-people", action="store_true",
+                       help="Match person IDs across two RealSense RGB views. Add --stereo to also check 3D position.")
     parser.add_argument("--grid-layout", type=Path, help="Six-seat ROI file (default: output/seat_grid_3x2.json)")
     parser.add_argument("--app-url", help="SeatSense base URL for confirmed six-seat observations")
     parser.add_argument("--app-seats", nargs=6, type=int, metavar="SEAT",
@@ -316,10 +318,23 @@ def run(args: argparse.Namespace) -> int:
     serial = args.serial or (None if seat_mode else config.get("realsense_serial"))
     camera_id = args.camera_id or config.get("camera_id")
     stereo = load_calibration(args.stereo) if args.stereo else None
+    people_tracker = None
+    serials = args.serials
+    if args.track_people:
+        from person_tracking import TwoCameraPeople
+        if input_type != "realsense" or args.serial:
+            raise ValueError("--track-people requires two RealSense cameras. Use --serials to select them.")
+        if stereo:
+            if serials is not None and (len(serials) != 2 or set(serials) != set(stereo.serials)):
+                raise ValueError("--serials must match both cameras in the calibration.")
+            serials = list(stereo.serials)
+        elif serials is None:
+            serials = sorted(device.serial_number for device in list_realsense_devices())
+        people_tracker = TwoCameraPeople(serials, appearance_only=stereo is None)
     if stereo and (input_type != "realsense" or args.chair_only or args.camera_only):
         raise ValueError("--stereo requires RealSense RGB-D object detection.")
     if stereo:
-        for requested in args.serials or ([serial] if serial else []):
+        for requested in serials or ([serial] if serial else []):
             stereo.get_camera_intrinsics(requested)
 
     if args.camera_only and input_type != "realsense":
@@ -329,17 +344,17 @@ def run(args: argparse.Namespace) -> int:
         width = args.width or int(config.get("realsense_width", 640))
         height = args.height or int(config.get("realsense_height", 480))
         fps = args.fps or int(config.get("realsense_fps", 30))
-        if args.serials:
-            if len(args.serials) < 2:
+        if serials:
+            if len(serials) < 2:
                 raise ValueError("--serials requires at least two serial numbers")
             input_source = MultiRealSenseSource(
-                serials=args.serials,
+                serials=serials,
                 width=width,
                 height=height,
                 fps=fps,
-                include_depth=not args.chair_only,
+                include_depth=not (args.chair_only or (args.track_people and stereo is None)),
             )
-            input_label = f"RealSense serials={','.join(args.serials)}"
+            input_label = f"RealSense serials={','.join(serials)}"
         else:
             input_source = RealSenseSource(
                 serial=serial,
@@ -382,7 +397,7 @@ def run(args: argparse.Namespace) -> int:
         elif args.six_seats:
             print("SeatSense app offline: preview only. To sync, set --app-url.", flush=True)
         with input_source as video:
-            mode = next((name for name in ("six_seats", "single_seat", "chair_only", "camera_only")
+            mode = next((name for name in ("six_seats", "single_seat", "chair_only", "camera_only", "track_people")
                          if getattr(args, name)), "detections")
             output_file = open_run_log(mode, args.jsonl)
             print(
@@ -404,6 +419,9 @@ def run(args: argparse.Namespace) -> int:
             classes = config.get("target_classes")
             if args.chair_only:
                 classes = ["chair"]
+            if people_tracker:
+                classes = ["person"]
+                print(f"Cross-camera person matching: {people_tracker.mode}", flush=True)
             if seat_mode:
                 classes = None
             detector = VisionDetector(
@@ -447,6 +465,8 @@ def run(args: argparse.Namespace) -> int:
                         local = obj["position_3d_m"]
                         obj["position_common_m"] = (stereo.transform_to_common_frame(packet.serial_number, local).tolist()
                                                     if local is not None and np.isfinite(local).all() else None)
+                if people_tracker:
+                    people_tracker.update(packet.frame, result)
                 if seat_rois is not None:
                     result["seat_rois_calibrated"] = seat_rois.calibrated
                     result["seat_observations"] = seat_rois.add_candidates(
