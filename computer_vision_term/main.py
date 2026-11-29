@@ -20,8 +20,10 @@ from camera import (
     list_realsense_devices,
 )
 from detector import DetectorDependencyError, VisionDetector
+from recorded_ownership import MAX_OWNER_DEPTH_GAP_M, RecordedOwnership
+from recorded_seat_identity import RecordedSeatIdentities
 from run_log import open_run_log
-from seat_roi import SeatROIManager
+from seat_roi import SeatROIManager, load_view_rois, select_view_rois
 from stereo_geometry import load_calibration
 
 
@@ -60,10 +62,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Detect the COCO chair class in full RGB frames",
     )
+    modes.add_argument("--track-owners", action="store_true",
+                       help="Track owners with a 0.30 m depth gate. Share IDs with two camera ROI layouts or --stereo.")
     modes.add_argument("--single-seat", action="store_true",
                        help="Observe one fixed seat using YOLO, an empty RGB reference and timed votes")
     modes.add_argument("--six-seats", action="store_true",
                        help="Observe two rows of three seats in a single fixed RGB view")
+    modes.add_argument("--track-people", action="store_true",
+                       help="Match person IDs across two RealSense views. Add --stereo to use RGB and common 3D position.")
     parser.add_argument("--grid-layout", type=Path, help="Six-seat ROI file (default: output/seat_grid_3x2.json)")
     parser.add_argument("--app-url", help="SeatSense base URL for confirmed six-seat observations")
     parser.add_argument("--app-seats", nargs=6, type=int, metavar="SEAT",
@@ -97,6 +103,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--seat-rois",
         help="Optional seat ROI JSON file",
     )
+    parser.add_argument("--camera-seat-rois", action="append", metavar="SERIAL=FILE",
+                        help="Use one registered ROI layout per camera with --track-owners")
+    parser.add_argument("--setup-seats", nargs="+", type=int, metavar="SEAT",
+                        help="Select seat and desk regions in both live views before tracking")
+    parser.add_argument("--save-seat-rois", type=Path, metavar="NEW_DIRECTORY",
+                        help="Save the layouts selected by --setup-seats for reuse")
     parser.add_argument(
         "--jsonl",
         help="Set the frame log path (default: a new file under output/logs/)",
@@ -312,14 +324,55 @@ def run(args: argparse.Namespace) -> int:
     elif args.grid_layout:
         raise ValueError("--grid-layout requires --six-seats.")
     input_type = args.input_type or config.get("input_type", "video")
+    dual_layout = args.camera_seat_rois or args.setup_seats
+    shared_owners = args.track_owners and (args.serials is not None or args.stereo is not None or dual_layout)
+    if args.track_owners and input_type != "realsense":
+        raise ValueError("--track-owners requires RealSense RGB-D input.")
+    if dual_layout and (not args.track_owners or args.seat_rois or args.serial):
+        raise ValueError("Two-camera ROI options require --track-owners. Select the cameras with --serials.")
+    if args.setup_seats and (args.camera_seat_rois or args.no_display
+                            or min(args.setup_seats) < 1 or len(set(args.setup_seats)) != len(args.setup_seats)):
+        raise ValueError("--setup-seats needs a preview and distinct positive seat numbers.")
+    if args.save_seat_rois and (not args.setup_seats or args.save_seat_rois.exists()):
+        raise ValueError("--save-seat-rois requires --setup-seats and a new directory.")
+    if shared_owners and not (args.stereo or dual_layout):
+        raise ValueError("Two-camera ownership needs --setup-seats, --camera-seat-rois, or a measured --stereo file.")
     source = parse_source(args.source or str(config.get("source", "0")))
     serial = args.serial or (None if seat_mode else config.get("realsense_serial"))
     camera_id = args.camera_id or config.get("camera_id")
-    stereo = load_calibration(args.stereo) if args.stereo else None
+    try:
+        stereo = load_calibration(args.stereo) if args.stereo else None
+    except FileNotFoundError as exc:
+        raise ValueError(f"Stereo calibration file not found: {args.stereo}") from exc
+    serials = args.serials
+    people_tracker = shared_ownership = None
+    view_rois = {}
+    if args.track_people or shared_owners:
+        if input_type != "realsense" or args.serial:
+            raise ValueError("Cross-camera tracking requires two RealSense cameras. Use --serials to select them.")
+        if stereo:
+            if serials is not None and (len(serials) != 2 or set(serials) != set(stereo.serials)):
+                raise ValueError("--serials must match both cameras in the calibration.")
+            serials = list(stereo.serials)
+        elif serials is None:
+            serials = sorted(device.serial_number for device in list_realsense_devices())
+        if shared_owners:
+            from shared_ownership import DualOwnership
+
+            if len(serials) != 2 or len(set(serials)) != 2:
+                raise ValueError("Select exactly two different RealSense serials.")
+            if args.camera_seat_rois:
+                view_rois = load_view_rois(args.camera_seat_rois, serials, float(config.get("seat_min_overlap", .05)))
+            if not args.setup_seats:
+                shared_ownership = DualOwnership(serials, calibration=stereo, layouts=view_rois)
+        else:
+            from person_tracking import TwoCameraPeople
+
+            people_tracker = TwoCameraPeople(serials, appearance_only=stereo is None)
     if stereo and (input_type != "realsense" or args.chair_only or args.camera_only):
         raise ValueError("--stereo requires RealSense RGB-D object detection.")
     if stereo:
-        for requested in args.serials or ([serial] if serial else []):
+        for requested in serials or ([serial] if serial else []):
             stereo.get_camera_intrinsics(requested)
 
     if args.camera_only and input_type != "realsense":
@@ -329,17 +382,17 @@ def run(args: argparse.Namespace) -> int:
         width = args.width or int(config.get("realsense_width", 640))
         height = args.height or int(config.get("realsense_height", 480))
         fps = args.fps or int(config.get("realsense_fps", 30))
-        if args.serials:
-            if len(args.serials) < 2:
+        if serials:
+            if len(serials) < 2:
                 raise ValueError("--serials requires at least two serial numbers")
             input_source = MultiRealSenseSource(
-                serials=args.serials,
+                serials=serials,
                 width=width,
                 height=height,
                 fps=fps,
-                include_depth=not args.chair_only,
+                include_depth=not (args.chair_only or (people_tracker is not None and stereo is None)),
             )
-            input_label = f"RealSense serials={','.join(args.serials)}"
+            input_label = f"RealSense serials={','.join(serials)}"
         else:
             input_source = RealSenseSource(
                 serial=serial,
@@ -354,7 +407,7 @@ def run(args: argparse.Namespace) -> int:
         input_source = VideoSource(source, camera_id or "camera_1")
         input_label = repr(source)
 
-    seat_roi_path = args.seat_rois or config.get("seat_roi_file")
+    seat_roi_path = None if dual_layout else args.seat_rois or config.get("seat_roi_file")
     seat_rois = (
         SeatROIManager(
             seat_roi_path,
@@ -363,6 +416,20 @@ def run(args: argparse.Namespace) -> int:
         if seat_roi_path and not seat_mode
         else None
     )
+
+    ownership = RecordedOwnership(require_depth=True) if args.track_owners and not shared_owners else None
+    if ownership and seat_rois and (not seat_rois.calibrated or not seat_rois.seats):
+        raise ValueError("--track-owners needs calibrated seat ROIs when a layout is supplied")
+    seat_ids = RecordedSeatIdentities(seat_rois) if ownership and seat_rois else None
+
+    def return_on_click(event, x, y, flags, context):
+        if event == cv2.EVENT_RBUTTONUP:
+            layout, size = context
+            seat_id = layout.seat_at((x, y), size)
+            if seat_id is not None:
+                returned = shared_ownership.return_seat(seat_id) if shared_ownership else seat_ids.return_seat(seat_id)
+                if returned:
+                    print(f"Returned seat {seat_id}.", flush=True)
 
     output_file = None
 
@@ -373,6 +440,7 @@ def run(args: argparse.Namespace) -> int:
     smoothed_camera_fps: dict[str, float] = {}
     window_indices: dict[str, int] = {}
     publisher = None
+    shared_previews = {}
     try:
         if args.app_url:
             from seat_app import GridPublisher, SeatApp
@@ -382,12 +450,13 @@ def run(args: argparse.Namespace) -> int:
         elif args.six_seats:
             print("SeatSense app offline: preview only. To sync, set --app-url.", flush=True)
         with input_source as video:
-            mode = next((name for name in ("six_seats", "single_seat", "chair_only", "camera_only")
+            mode = next((name for name in ("six_seats", "single_seat", "chair_only", "camera_only",
+                                           "track_owners", "track_people")
                          if getattr(args, name)), "detections")
             output_file = open_run_log(mode, args.jsonl)
             print(
                 f"Input opened: {input_label}, size={video.frame_size}, "
-                f"reported_fps={video.fps:.2f}"
+                f"reported_fps={video.fps:.2f}", flush=True
             )
             if args.camera_only:
                 depth_config = config.get("depth", {})
@@ -401,26 +470,40 @@ def run(args: argparse.Namespace) -> int:
                     log=output_file,
                 )
 
+            packets = iter(video.frames())
+            if args.setup_seats:
+                view_rois = select_view_rois(packets, serials, args.setup_seats,
+                                             float(config.get("seat_min_overlap", .05)), args.save_seat_rois)
+                shared_ownership = DualOwnership(serials, calibration=stereo, layouts=view_rois)
+                print("ROI setup complete. Loading the detector and opening both tracking windows.", flush=True)
             classes = config.get("target_classes")
             if args.chair_only:
                 classes = ["chair"]
+            if people_tracker is not None:
+                classes = ["person"]
+                print(f"Cross-camera person matching: {people_tracker.mode}", flush=True)
             if seat_mode:
                 classes = None
+            if args.track_owners:
+                print(f"Owner tracking: depth gap <= {MAX_OWNER_DEPTH_GAP_M:.2f} m"
+                      + (" | shared by camera ROI" if view_rois and not stereo else
+                         " | shared across calibrated views" if shared_owners else "")
+                      + (" | right-click a seat to return it" if seat_ids or view_rois else ""), flush=True)
             detector = VisionDetector(
                 model_path=args.model or config.get("model", "yolo11n.pt"),
                 confidence=(
                     args.confidence
                     if args.confidence is not None
-                    else float(config.get("confidence", 0.35))
+                    else 0.12 if args.track_owners else float(config.get("confidence", 0.35))
                 ),
                 image_size=args.image_size or int(config.get("image_size", 640)),
                 device=args.device or config.get("device", "cpu"),
                 target_classes=classes,
+                tracker=str(Path(__file__).with_name("review_botsort.yaml")) if ownership else None,
             )
             if isinstance(video, MultiRealSenseSource):
                 video.reset_drop_counts()
             checked_profiles = set()
-            packets = iter(video.frames())
             seat = None
             if args.single_seat:
                 seat = prepare_single_seat(packets, detector, args.desk_roi, args.chair_roi,
@@ -437,20 +520,29 @@ def run(args: argparse.Namespace) -> int:
                     stereo.check_profile(packet.serial_number, packet.intrinsics, video.fps)
                     checked_profiles.add(packet.serial_number)
                 result = detector.process_packet(packet)
+                if ownership:
+                    ownership.filter_tracks(result)
+                    if seat_ids:
+                        seat_ids.update(result, packet.frame)
+                    ownership.link_owners(result, packet.frame, seat_rois, observation_index=processed_frames)
                 if seat is not None:
                     result[seat_key] = seat.observe(packet.frame, result["detections"], packet.timestamp)
                     if publisher is not None:
                         publisher.update(result[seat_key], captured)
-                if stereo:
-                    result["common_frame"] = f"{stereo.serials[0]}_color_optical_frame"
-                    for obj in result["detections"]:
-                        local = obj["position_3d_m"]
-                        obj["position_common_m"] = (stereo.transform_to_common_frame(packet.serial_number, local).tolist()
-                                                    if local is not None and np.isfinite(local).all() else None)
-                if seat_rois is not None:
-                    result["seat_rois_calibrated"] = seat_rois.calibrated
-                    result["seat_observations"] = seat_rois.add_candidates(
-                        result["detections"], video.frame_size
+                refresh_views = ()
+                if shared_ownership is not None:
+                    refresh_views = shared_ownership.update(packet.frame, result)
+                else:
+                    if stereo:
+                        from shared_ownership import add_common_positions
+                        add_common_positions(stereo, result)
+                    if people_tracker is not None:
+                        people_tracker.update(packet.frame, result)
+                frame_rois = view_rois.get(packet.serial_number, seat_rois)
+                if frame_rois is not None:
+                    result["seat_rois_calibrated"] = frame_rois.calibrated
+                    result["seat_observations"] = frame_rois.add_candidates(
+                        result["detections"], video.frame_size, people_only=args.track_owners
                     )
                 else:
                     result["seat_rois_calibrated"] = False
@@ -488,20 +580,32 @@ def run(args: argparse.Namespace) -> int:
                 print(json.dumps(result, ensure_ascii=False), file=output_file, flush=True)
 
                 if not args.no_display:
-                    preview = detector.draw_detections(
-                        packet.frame, result, camera_fps
-                    )
-                    if seat_rois is not None:
+                    canvas = seat_ids.draw(packet.frame.copy(), result) if seat_ids else packet.frame
+                    if shared_ownership:
+                        canvas = shared_ownership.draw_seats(canvas, result)
+                    preview = detector.draw_detections(canvas, result, camera_fps)
+                    if seat_rois is not None and seat_ids is None:
                         preview = seat_rois.draw(preview)
                     if seat is not None:
                         preview = draw_seats(preview, result[seat_key])
-                    show_camera_window(
-                        "SeatSense Vision",
-                        packet.camera_id,
-                        preview,
-                        window_indices,
-                    )
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                    new_window = packet.camera_id not in window_indices
+                    show_camera_window("SeatSense Vision", packet.camera_id, preview, window_indices)
+                    if shared_ownership is not None:
+                        shared_previews[packet.serial_number] = packet.frame, result, camera_fps
+                        for serial_to_redraw in refresh_views:
+                            previous_frame, previous_result, previous_fps = shared_previews[serial_to_redraw]
+                            previous_canvas = shared_ownership.draw_seats(previous_frame, previous_result)
+                            previous_preview = detector.draw_detections(previous_canvas, previous_result, previous_fps)
+                            if seat_rois is not None:
+                                previous_preview = seat_rois.draw(previous_preview)
+                            show_camera_window("SeatSense Vision", previous_result["camera_id"],
+                                               previous_preview, window_indices)
+                    window = f"SeatSense Vision - {packet.camera_id} - press q to quit"
+                    if (seat_ids or view_rois) and new_window:
+                        cv2.setMouseCallback(window, return_on_click, (frame_rois, video.frame_size))
+                    if cv2.waitKey(1) & 0xFF in (27, ord("q"), ord("Q")):
+                        break
+                    if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                         break
 
                 if args.max_frames is not None and processed_frames >= args.max_frames:

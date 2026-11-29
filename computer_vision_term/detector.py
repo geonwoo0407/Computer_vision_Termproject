@@ -185,32 +185,89 @@ class VisionDetector:
     ) -> np.ndarray:
         """Draw a compact debugging overlay on a copy of the frame."""
         output = frame.copy()
+        depth_limit = result.get("owner_depth_threshold_m")
+        labels = []
         for detection in result["detections"]:
             x1, y1, x2, y2 = detection["bbox"]
             class_name = detection["class_name"]
             confidence = detection["confidence"]
             color = CLASS_COLORS_BGR.get(class_name, (40, 170, 255))
+            track_id = detection.get("track_id")
+            if "owner_id" in detection or detection.get("person_id") is not None:
+                owner_id = detection.get("owner_id")
+                stable_track = detection.get("stable_track_id")
+                if stable_track is not None:
+                    colors = ((83, 232, 129), (75, 181, 255), (250, 195, 90), (224, 120, 245),
+                              (103, 229, 247), (156, 153, 252), (229, 235, 104), (246, 138, 124),
+                              (91, 234, 192), (167, 233, 255), (248, 170, 228), (238, 210, 160))
+                    color = colors[(stable_track - 1) % len(colors)]
+                identity = detection.get("person_id")
+                track_label = stable_track if stable_track is not None else "?"
+                owner_label = owner_id
+                if owner_label is None:
+                    owner_label = "checking" if detection.get("seat_identity_pending") else "?"
+                label = f"{class_name}  Track:{track_label}  Owner:{owner_label}"
+                if identity is not None:
+                    label += f"  Seat:{detection['seat_id']}"
+            else:
+                label = f"{class_name} {confidence:.2f}"
+                if track_id is not None:
+                    label += f" ID {track_id}"
+            if "owner_id" in detection:
+                cv2.rectangle(output, (x1, y1), (x2, y2), (24, 24, 24), 5)
             cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
-            label = f"{class_name} {confidence:.2f}"
-            if detection.get("track_id") is not None:
-                label += f" ID {detection['track_id']}"
+            if class_name == "person" and "global_track_id" in detection and not result.get("shared_owner_mode"):
+                identity = detection["global_track_id"] or "?"
+                label = f"ID:{identity}  {label}"
             if detection.get("depth_m") is not None:
-                label += f" {detection['depth_m']:.2f}m"
+                label += f"  Z:{detection['depth_m']:.2f}m"
+            if depth_limit is not None and class_name not in ("person", "chair"):
+                gap = (detection.get("owner_depth_gap_m") if detection.get("owner_id") else
+                       detection.get("owner_candidate_depth_gap_m"))
+                if gap is not None:
+                    label += f"  dZ:{gap:.2f}m"
+                elif (reference := detection.get("reference_depth_gap_m")) is not None:
+                    label += f"  ref dZ:{reference:.2f}m"
+                elif detection.get("owner_depth_status") == "owner_not_visible":
+                    label += "  dZ:? (owner absent)"
+                else:
+                    label += "  dZ:?"
+            labels.append((label, x1, y1, color))
+
+        occupied = []
+        for label, x1, y1, color in labels:
             (text_width, text_height), _ = cv2.getTextSize(
                 label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1
             )
+            label_x = max(0, min(x1, output.shape[1] - text_width - 8))
             label_y = max(y1, text_height + 8)
+            if depth_limit is not None:
+                label_height = text_height + 8
+                hud_height = 38
+                first = max(hud_height + label_height, label_y)
+                maximum = output.shape[0] - 1
+                step = label_height + 2
+                options = [*range(first, maximum + 1, step),
+                           *range(first - step, hud_height + label_height - 1, -step)]
+                right = label_x + text_width + 6
+                for y in options:
+                    top = y - label_height
+                    if all(right < x0 or label_x > x2 or y < y0 or top > y2
+                           for x0, y0, x2, y2 in occupied):
+                        label_y = y
+                        break
+                occupied.append((label_x, label_y - label_height, right, label_y))
             cv2.rectangle(
                 output,
-                (x1, label_y - text_height - 8),
-                (x1 + text_width + 6, label_y),
+                (label_x, label_y - text_height - 8),
+                (label_x + text_width + 6, label_y),
                 color,
                 -1,
             )
             cv2.putText(
                 output,
                 label,
-                (x1 + 3, label_y - 4),
+                (label_x + 3, label_y - 4),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.55,
                 (20, 20, 20),
@@ -221,6 +278,11 @@ class VisionDetector:
         status = result["camera_id"]
         if fps is not None:
             status += f" | FPS {fps:.1f}"
+        if depth_limit is not None:
+            scope = "shared" if result.get("shared_owner_mode") else "local"
+            status += f" | dZ limit {depth_limit:.2f}m | {scope}"
+        if "seat_bindings" in result and depth_limit is None:
+            return output
         cv2.putText(
             output,
             status,

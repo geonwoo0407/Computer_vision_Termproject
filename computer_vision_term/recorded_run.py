@@ -1,4 +1,4 @@
-"""Record a RealSense color clip, register its seats, and track objects offline."""
+"""Record RealSense RGB or RGB-D, register seats, and track objects offline."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -10,15 +10,18 @@ import json
 import math
 from pathlib import Path
 import sys
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 import cv2
 import numpy as np
 
-from camera import InputSourceError, RealSenseSource, VideoSource, list_realsense_devices
+from camera import CameraIntrinsics, InputSourceError, RealSenseSource, VideoSource, list_realsense_devices
 from detector import DetectorDependencyError, VisionDetector
 from main import load_config
 from multiview import seat_number, select_table
 from seat_roi import SeatROIManager
+from recorded_ownership import RecordedOwnership
+from recorded_seat_identity import RecordedSeatIdentities
 
 
 CONFIG = Path(__file__).with_name("config.json")
@@ -61,6 +64,7 @@ def reserve_recording_folder(base_directory):
 def recording_take(base_directory, first_packet, fps, size):
     directory = reserve_recording_folder(base_directory)
     partial = directory / "color.partial.mp4"
+    depth_partial = directory / "depth.partial.zip" if first_packet.depth_m is not None else None
     count = 0
     completed = False
     width, height = size
@@ -79,9 +83,18 @@ def recording_take(base_directory, first_packet, fps, size):
             if not writer.isOpened():
                 raise OSError(f"Could not create an MP4 in {directory}.")
             log = files.enter_context((directory / "frames.jsonl").open("x", encoding="utf-8"))
+            depth_archive = (files.enter_context(ZipFile(depth_partial, "x", ZIP_DEFLATED, compresslevel=1))
+                             if depth_partial else None)
 
             def write_frame(packet):
                 nonlocal count
+                if depth_archive is not None:
+                    depth = packet.depth_m
+                    if depth is None or depth.shape != (height, width):
+                        raise InputSourceError("Recording lost its aligned depth stream.")
+                    valid = np.isfinite(depth) & (depth > 0) & (depth <= 65.535)
+                    mm = np.rint(np.where(valid, depth, 0) * 1000).astype("<u2")
+                    depth_archive.writestr(f"{count:08d}.u16", mm.tobytes())
                 writer.write(packet.frame)
                 elapsed = (packet.received_monotonic - first_received
                            if first_received is not None and packet.received_monotonic is not None else None)
@@ -100,8 +113,40 @@ def recording_take(base_directory, first_packet, fps, size):
             output = directory / "color.mp4"
             partial.replace(output)
             metadata.update(frames=count, completed=completed)
+            if depth_partial:
+                depth_partial.replace(directory / "depth.zip")
+                metadata.update(depth_file="depth.zip", depth_encoding="aligned_u16_mm")
             (directory / "recording.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
             print(f"Saved {count} frames to {output}", flush=True)
+
+
+@contextmanager
+def open_recorded_depth(video):
+    """Read optional aligned depth by the frame number used in color.mp4."""
+    metadata_path = video.parent / "recording.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig")) if metadata_path.is_file() else {}
+    if video.name != metadata.get("video") or not metadata.get("depth_file"):
+        yield None, None
+        return
+    if metadata["depth_file"] != "depth.zip" or metadata.get("depth_encoding") != "aligned_u16_mm":
+        raise InputSourceError(f"Unsupported recorded depth format: {metadata_path}")
+    shape = int(metadata["height"]), int(metadata["width"])
+    frame_count = int(metadata["frames"])
+    intrinsics = CameraIntrinsics(**metadata["color_intrinsics"]) if metadata.get("color_intrinsics") else None
+    try:
+        with ZipFile(video.parent / "depth.zip") as archive:
+            if len(archive.infolist()) != frame_count:
+                raise InputSourceError(f"Depth frame count differs from the recording: {metadata_path}")
+
+            def read(index):
+                raw = archive.read(f"{index:08d}.u16")
+                if len(raw) != 2 * shape[0] * shape[1]:
+                    raise InputSourceError(f"Invalid aligned depth dimensions at RGB frame {index}")
+                return np.frombuffer(raw, dtype="<u2").reshape(shape).astype(np.float32) * .001
+
+            yield read, intrinsics
+    except (BadZipFile, KeyError) as exc:
+        raise InputSourceError(f"Recorded depth is missing or corrupt: {video.parent}") from exc
 
 
 def record_preview(source, base_directory):
@@ -171,7 +216,8 @@ def record(args):
     config = load_config(args.config)
     width, height, fps = (int(config[f"realsense_{key}"]) for key in ("width", "height", "fps"))
     serial = args.serial or color_serials[0]
-    with RealSenseSource(serial=serial, width=width, height=height, fps=fps, include_depth=False) as source:
+    with RealSenseSource(serial=serial, width=width, height=height, fps=fps,
+                         include_depth=args.depth) as source:
         record_preview(source, args.directory)
 
 
@@ -274,23 +320,47 @@ def calibrate(args):
     print(f"Saved seat layout to {destination}", flush=True)
 
 
-def track(args):
-    layout = layout_path(args.video)
+def read_recorded_rois(layout, video, config):
     if not layout.is_file():
-        raise ValueError(f"Calibrate this video first: {args.video}")
-    metadata = json.loads(layout.read_text(encoding="utf-8"))
-    if metadata.get("video_sha256") != video_digest(args.video):
+        raise ValueError(f"Calibrate this video first: {video}")
+    metadata = json.loads(layout.read_text(encoding="utf-8-sig"))
+    if metadata.get("video_sha256") != video_digest(video):
         raise ValueError("This layout was made for a different video. Calibrate the current clip.")
-    config = load_config(args.config)
     rois = SeatROIManager(str(layout), min_overlap=float(config.get("seat_min_overlap", .05)))
     if not rois.calibrated or not rois.seats:
         raise ValueError("The layout needs at least one calibrated seat.")
+    return rois
+
+
+def seat_return(value):
+    seat, separator, raw_time = value.partition("=")
+    try:
+        stamp = float(raw_time)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Use SEAT=SECONDS for a return") from exc
+    if not separator or not seat or not math.isfinite(stamp) or stamp < 0:
+        raise argparse.ArgumentTypeError("Use SEAT=SECONDS with a nonnegative time")
+    return stamp, seat
+
+
+def seat_session(rois, returns):
+    valid_seats = {seat["seat_id"] for seat in rois.seats} if rois else set()
+    if any(seat not in valid_seats for _, seat in returns):
+        raise ValueError("Seat return refers to a seat missing from the recording layout")
+    return RecordedSeatIdentities(rois, returns) if rois else None
+
+
+def track(args):
+    config = load_config(args.config)
+    rois = read_recorded_rois(layout_path(args.video), args.video, config)
+    seats = seat_session(rois, args.seat_return)
+    ownership = RecordedOwnership()
     destination = args.jsonl or args.video.with_suffix(".tracks.jsonl")
     if destination.exists():
         raise ValueError(f"Choose a new tracking log with --jsonl: {destination}")
     window = "SeatSense - Recorded YOLO Tracking"
     count = 0
-    with VideoSource(str(args.video)) as video:
+    with VideoSource(str(args.video)) as video, open_recorded_depth(args.video) as (read_depth, intrinsics):
         detector = VisionDetector(model_path=args.model or config.get("model", "yolo11n.pt"),
                                   confidence=float(config.get("tracking_confidence", .1)),
                                   image_size=int(config.get("image_size", 640)),
@@ -302,20 +372,99 @@ def track(args):
                 size = packet.frame.shape[1], packet.frame.shape[0]
                 if size != (rois.reference_width, rois.reference_height):
                     raise ValueError("Video frame size differs from the saved seat layout.")
-                result = detector.process_frame(packet.frame, packet.camera_id, packet.timestamp,
+                depth = read_depth(packet.frame_index) if read_depth else None
+                result = detector.process_frame(packet.frame, packet.camera_id, packet.timestamp, depth, intrinsics,
                                                 frame_id=packet.frame_index)
                 result["seat_observations"] = rois.add_candidates(result["detections"], size)
+                seats.update(result, packet.frame)
+                ownership.link_owners(result, packet.frame, rois)
                 output.write(json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n")
                 count += 1
                 if not args.no_display:
                     if count == 1:
                         show_window(window, size)
-                    cv2.imshow(window, rois.draw(detector.draw_detections(packet.frame, result)))
+                    cv2.imshow(window, detector.draw_detections(seats.draw(packet.frame.copy(), result), result))
                     if window_key(window, 1) in QUIT:
                         break
                 if count == args.max_frames:
                     break
     print(f"Wrote {count} tracking frames to {destination}", flush=True)
+
+
+def review(args):
+    config = load_config(args.config)
+    layout = args.seat_rois or layout_path(args.video)
+    rois = read_recorded_rois(layout, args.video, config) if args.seat_rois or layout.is_file() else None
+    seats = seat_session(rois, args.seat_return)
+    classes = config.get("target_classes")
+    if not args.include_chairs:
+        classes = [name for name in (classes or ("person", "backpack", "handbag", "suitcase",
+                                                "laptop", "cell phone", "book")) if name != "chair"]
+    tracker = Path(__file__).with_name("review_botsort.yaml")
+    destination = args.output
+    if destination.exists():
+        raise ValueError(f"Choose a new review video path: {destination}")
+    temporary = destination.with_name(f"{destination.stem}.partial.mp4")
+    if temporary.exists():
+        raise ValueError(f"Choose a new review video path: {temporary}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    ownership = RecordedOwnership()
+    owner_pairs = set()
+    track_ids = set()
+    seat_owners = {}
+    with VideoSource(str(args.video)) as video, open_recorded_depth(args.video) as (read_depth, intrinsics):
+        if rois and video.frame_size != (rois.reference_width, rois.reference_height):
+            raise ValueError("Video frame size differs from the saved seat layout.")
+        detector = VisionDetector(model_path=args.model or config.get("model", "yolo11n.pt"),
+                                  confidence=0.12, image_size=int(config.get("image_size", 640)),
+                                  device=args.device or config.get("device", "cpu"),
+                                  target_classes=classes, tracker=str(tracker))
+        writer = cv2.VideoWriter(str(temporary), cv2.VideoWriter_fourcc(*"mp4v"),
+                                 video.fps, video.frame_size)
+        if not writer.isOpened():
+            raise ValueError(f"Could not open the review video writer: {temporary}")
+        frames = 0
+        try:
+            for packet in video.frames():
+                depth = read_depth(frames) if read_depth else None
+                result = detector.process_frame(packet.frame, args.video.parent.name,
+                                                frames / video.fps, depth, intrinsics, frame_id=frames)
+                ownership.filter_tracks(result)
+                if seats:
+                    seats.update(result, packet.frame)
+                ownership.link_owners(result, packet.frame, rois)
+                for item in result["detections"]:
+                    key, owner = item["track_id"], item["owner_id"]
+                    track_ids.add(key)
+                    if item.get("seat_id") and owner:
+                        seat_owners.setdefault(item["seat_id"], set()).add(owner)
+                    if owner is not None and item["class_name"] != "person":
+                        pair = (owner, item["entity_id"])
+                        if pair not in owner_pairs:
+                            print(f"At {frames/video.fps:.1f}s: person {owner} and "
+                                  f"{item['class_name']} {key} share Owner {owner}", flush=True)
+                            owner_pairs.add(pair)
+                preview = seats.draw(packet.frame.copy(), result) if seats else packet.frame
+                writer.write(detector.draw_detections(preview, result))
+                frames += 1
+                if frames % 600 == 0:
+                    print(f"{args.video.parent.name}: processed {frames} frames", flush=True)
+        finally:
+            writer.release()
+    if not frames:
+        raise ValueError(f"No frames to review in {args.video}")
+    with closing_video(temporary) as check:
+        if int(check.get(cv2.CAP_PROP_FRAME_COUNT)) != frames or not check.read()[0]:
+            raise ValueError(f"Could not verify the saved review: {temporary}")
+    temporary.rename(destination)
+    if seats:
+        for seat, track, stamp in seats.assignments:
+            print(f"At {stamp:.1f}s: Track {track} assigned S{seat}")
+        for seat, owners in sorted(seat_owners.items()):
+            print(f"Seat {seat}: Owner {', '.join(sorted(owners))}")
+        for seat, previous, current, stamp in seats.rebindings:
+            print(f"At {stamp:.1f}s: S{seat} kept across Track {previous} -> {current}")
+    print(f"Wrote {destination}: {frames} frames, {len(track_ids)} IDs, {len(owner_pairs)} owner links", flush=True)
 
 
 def main(argv=None):
@@ -324,6 +473,7 @@ def main(argv=None):
     capture = modes.add_parser("record", help="Open a RealSense preview with RECORD and STOP")
     capture.add_argument("directory", type=Path, help="Base folder name; later takes get numbered automatically")
     capture.add_argument("--serial", help="RealSense serial number, required when several are connected")
+    capture.add_argument("--depth", action="store_true", help="Save aligned depth alongside RGB for offline ownership")
     capture.add_argument("--config", type=Path, default=CONFIG)
     setup = modes.add_parser("calibrate", help="Register seat areas on a saved video")
     setup.add_argument("video", type=Path)
@@ -335,11 +485,22 @@ def main(argv=None):
     replay.add_argument("--jsonl", type=Path, help="New tracking log path")
     replay.add_argument("--no-display", action="store_true")
     replay.add_argument("--max-frames", type=int)
+    ownership = modes.add_parser("review", help="Save a video with Track and Owner IDs")
+    ownership.add_argument("video", type=Path)
+    ownership.add_argument("--output", type=Path, required=True, help="New overlay MP4 path")
+    ownership.add_argument("--config", type=Path, default=CONFIG)
+    ownership.add_argument("--model", help="YOLO model path")
+    ownership.add_argument("--device", help="Override inference device")
+    ownership.add_argument("--seat-rois", type=Path, help="Seat layout registered for this recording")
+    ownership.add_argument("--include-chairs", action="store_true", help="Show consistently detected chairs")
+    for command in (replay, ownership):
+        command.add_argument("--seat-return", type=seat_return, action="append", default=[],
+                             metavar="SEAT=SECONDS", help="Return a seat at a known time in the recording")
     args = parser.parse_args(argv)
     if args.command == "track" and args.max_frames is not None and args.max_frames <= 0:
         parser.error("--max-frames must be positive")
     try:
-        {"record": record, "calibrate": calibrate, "track": track}[args.command](args)
+        {"record": record, "calibrate": calibrate, "track": track, "review": review}[args.command](args)
     except (DetectorDependencyError, InputSourceError, OSError, ValueError, KeyError, cv2.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
