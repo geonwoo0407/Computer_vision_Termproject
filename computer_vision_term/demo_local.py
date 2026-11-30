@@ -16,12 +16,15 @@ from multiview import seat_number
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app", type=Path, default=Path.home() / "Desktop/hello_flask")
+    parser.add_argument("--app", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--flask-python", help="Python with the SeatSense app dependencies")
     parser.add_argument("--seat", type=seat_number, default=1)
     args = parser.parse_args()
     app_dir = args.app.resolve()
-    flask_python = args.flask_python or str(app_dir / ".venv-linux/bin/python")
+    linux_python = app_dir / ".venv-linux" / "bin" / "python"
+    flask_python = args.flask_python or sys.executable
+    if args.flask_python is None and os.name != "nt" and linux_python.is_file():
+        flask_python = str(linux_python)
     if not (app_dir / "app.py").is_file():
         parser.error("Point --app at the SeatSense Flask project.")
     password = secrets.token_urlsafe(8)

@@ -5,6 +5,4 @@ ultralytics>=8.3,<9
 lap>=0.5.12
 matplotlib>=3.6
 
-# Used from stage 2 onward. Remove this line temporarily if installing on a
-# machine without a compatible RealSense wheel; RGB video testing does not use it.
-pyrealsense2>=2.54
+# RealSense input also requires pyrealsense2>=2.54 (see README.md).

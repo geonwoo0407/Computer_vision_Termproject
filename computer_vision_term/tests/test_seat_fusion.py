@@ -16,6 +16,30 @@ def seen(table="no_change", changes=(), person=False, known=False):
     return Observation(person, known, table, list(changes))
 
 
+class SingleViewTests(unittest.TestCase):
+    def test_occupied_belongings_only_and_empty_are_distinct(self):
+        fusion = SeatFusion(["front"])
+
+        def update(when, observation, now=None):
+            return fusion.update("front", when, {7: observation}, when if now is None else now)
+
+        seated = seen("occluded", person=True)
+        self.assertEqual(update(1, seated)[7], ("pending", (True, False)))
+        self.assertEqual(update(2, seated)[7][0], "pending")
+        self.assertEqual(update(3, seated)[7], ("stable", (True, False)))
+        self.assertEqual(update(3, seen()), {})
+        self.assertEqual(update(3.5, seen(), now=5), {})
+
+        bag = seen(known=True)
+        for when in (4, 5):
+            self.assertEqual(update(when, bag)[7], ("pending", (False, True)))
+        self.assertEqual(update(6, bag)[7], ("stable", (False, True)))
+
+        for when in range(7, 12):
+            self.assertEqual(update(when, seen())[7], ("pending", (False, False)))
+        self.assertEqual(update(12, seen())[7], ("stable", (False, False)))
+
+
 class TwoViewTests(unittest.TestCase):
     def test_live_log_preserves_frame_identity_even_without_detections(self):
         sdk = Mock()

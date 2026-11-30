@@ -5,17 +5,58 @@ RGB-D 입력, YOLO 객체 검출, 객체별 거리/카메라 좌표, 좌석 ROI 
 바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. 녹화 영상의 추적 모드는
 객체별 추적 ID를 기록합니다. 소지품의 소유자와 최종 좌석 상태는 별도 로직에서 판단합니다.
 
+2D 좌석 관측을 Flask와 Jetson·ESP32 LED에 연동하는 절차는 [좌석 LED 안내](../seat_led/README.md)에 있습니다.
+
+## Windows에서 실행
+
+64비트 Python 3.12가 설치된 Windows에서 PowerShell을 열고 이 README가 있는
+`computer_vision_term` 폴더로 이동합니다. 처음 한 번 `.\setup_windows.cmd`를
+실행하면 이 폴더의 `.venv`에 CPU용 PyTorch, OpenCV, RealSense와 시연용 Flask를 설치합니다.
+RealSense D435/D435i 두 대를 연결한 뒤 `.\run_windows.cmd`를 실행하면 시리얼
+번호 순서대로 `camera_1`, `camera_2`에 배정하고 두 RGB-D 입력으로 YOLO를
+실행합니다. 미리보기 창에서 **Q**로 종료합니다. 자동 선택 모드에서 USB 2로
+연결된 카메라가 있으면 기본 30 FPS를 최대 15 FPS로 낮춥니다.
+YOLO가 처음 실행될 때 기본 모델 `yolo11n.pt`를 내려받으므로 인터넷 연결이 필요합니다.
+
+```powershell
+.\setup_windows.cmd
+.\run_windows.cmd --list-cameras
+.\run_windows.cmd
+.\run_windows.cmd --dual-realsense --camera-only --no-display --max-frames 100
+.\run_windows.cmd --input-type video --source "C:\Videos\sample.mp4" --no-display --max-frames 10 --jsonl output\detections.jsonl
+```
+
+카메라 없이 시연하려면 아래 명령으로 로컬 Flask 앱을 실행합니다. 터미널에
+나오는 관리자 주소와 임시 로그인 정보를 사용한 뒤 Enter를 누르면 시연이 시작됩니다.
+판정 결과만 보려면 두 번째 명령을 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe demo_local.py
+.\.venv\Scripts\python.exe multiview.py demo
+```
+
+카메라 두 대를 직접 고르거나 순서를 지정하려면 `--list-cameras`에 표시된
+시리얼을 `--serials`에 순서대로 적습니다. 아래 숫자는 예시입니다.
+
+```powershell
+.\run_windows.cmd --input-type realsense --serials 948522070995 148522071908 --fps 15
+```
+
+아래의 체커보드, 두 카메라 보정, 상판 실험도 사용할 수 있습니다.
+PowerShell에서 아래 예시의
+`python`은 `.\.venv\Scripts\python.exe`로 바꾸고, 줄 끝의 `\`는 빼고
+한 줄로 입력합니다. 현재 시각이 들어간 파일명은
+`"output/fusion_$(Get-Date -Format yyyyMMdd_HHmmss).jsonl"`처럼 지정합니다.
+
 ## PC 환경 준비
 
-Python 3.10 이상을 권장합니다. 프로젝트 폴더에서 다음 명령을 실행합니다.
+Python 3.10 이상을 권장합니다. `computer_vision_term/` 폴더에서 다음 명령을 실행합니다.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-이 설치 방법은 현재 x86_64 개발 PC 기준입니다. Jetson에서는 JetPack/L4T를
-먼저 확인하고 NVIDIA가 제공하는 호환 PyTorch를 사용해야 하므로 위 명령을
-그대로 실행하지 않습니다.
+RealSense 입력을 쓸 때만 `python -m pip install 'pyrealsense2>=2.54'`를 추가로 실행합니다.
 
 Linux에서 CUDA 패키지 없이 CPU 전용으로 가볍게 설치하려면 PyTorch를 먼저
 설치한 뒤 나머지 의존성을 설치합니다.
@@ -28,6 +69,32 @@ python -m pip install -r requirements.txt
 기본 모델은 가벼운 `yolo11n.pt`이며 첫 실행 때 Ultralytics가 모델 파일을
 다운로드합니다. 기본 장치는 CPU입니다. CUDA가 설정된 PyTorch 환경에서는
 `--device 0`으로 GPU를 선택할 수 있습니다.
+
+## Jetson Ubuntu 22.04 · Python 3.10
+
+저장소 최상위 폴더에서 실행합니다. 웹앱과 비전 모듈은 같은 가상환경을 사용합니다.
+새 환경에서 `venv`가 `ensurepip` 오류를 내면 Ubuntu의 `python3.10-venv` 패키지가 필요합니다.
+
+```bash
+python3 -m venv .venv-linux
+source .venv-linux/bin/activate
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchvision==0.25.0
+python -m pip install -r requirements.txt -r computer_vision_term/requirements.txt
+```
+
+카메라 없이 웹앱 연동을 시연하거나, RGB 동영상에서 YOLO 검출 결과를 확인할 수 있습니다.
+
+```bash
+python computer_vision_term/demo_local.py
+python computer_vision_term/main.py --input-type video --source /path/to/video.mp4 \
+  --model computer_vision_term/yolo11n.pt --no-display --max-frames 10 \
+  --jsonl computer_vision_term/output/detections.jsonl
+```
+
+두 번째 명령에는 실제 동영상 경로를 넣습니다. 모델 파일이 없으면 첫 실행에 다운로드합니다.
+RealSense를 쓰려면 `python -m pip install 'pyrealsense2>=2.54'`를 실행하고 카메라를 USB 3 포트에 연결합니다.
+`python computer_vision_term/main.py --list-cameras`로 시리얼을 확인한 뒤 아래 RGB-D 진단 명령에 넣습니다.
+Jetson GPU로 실행하려면 [NVIDIA Jetson용 PyTorch 설치 안내](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/)에 따라 JetPack에 맞는 CUDA 지원 환경을 준비합니다.
 
 ## 실행
 
@@ -196,6 +263,22 @@ python multiview.py calibrate output/seats_checked.npz \
 inverse Brown 모델은 RealSense SDK 역투영으로 처리합니다. 변환을 지원하지
 않는 모델은 이름과 함께 오류를 냅니다. [OpenCV 보정·3D 복원](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html) · [RealSense 좌표계와 역투영](https://github.com/realsenseai/librealsense/wiki/Projection-in-RealSense-SDK-2.0)
 
+### RealSense 한 대로 7번 좌석 시험
+
+이 폴더에서 `main.py --list-cameras`로 실제 시리얼을 확인하고, 화면에 책상과 의자가
+보이도록 카메라를 고정합니다. 아래의 `CAMERA_SERIAL`을 실제 시리얼로 바꿉니다.
+
+```bash
+../.venv-linux/bin/python multiview.py calibrate output/seat7_single.npz --serials CAMERA_SERIAL --seats 7
+../.venv-linux/bin/python multiview.py live output/seat7_single.npz --app-url http://127.0.0.1:5000
+```
+
+등록 창에서 빈 책상과 의자를 보여준 뒤 **F**를 누르고, 상판 모서리 네 점을 둘레
+순서로 선택한 다음 착석한 사람의 몸통 중앙이 들어올 영역을 지정합니다. 카메라를
+옮기거나 교체하면 새 파일에 다시 등록합니다. 한 대 모드에서는 의자 영역의 YOLO
+사람 검출과 등록된 소지품 검출을 사용합니다. Flask의 카메라 API 모드와 Jetson
+LED 제어는 [연동 안내](../seat_led/README.md)를 참고하세요.
+
 ### 두 시점의 RGB 관측을 SeatSense 앱으로 보내기
 
 **삼각대 없이 앱까지 시연**하려면 개발 PC에서 아래 명령을 실행합니다.
@@ -210,8 +293,11 @@ python demo_local.py
 상판의 같은 위치가 변함, 다시 비워짐 순서입니다. 사람 박스는 모의 입력이며
 상판 변화 검출·두 시점 결합·앱 API·화면 실시간 갱신은 실제 코드를 실행합니다.
 시연은 기존 Flask 앱을 임시 DB와 임시 비밀번호로 실행합니다. 끝난 뒤 Enter로
-닫습니다. `--seat 138`처럼 시험 번호를 바꿀 수 있습니다. 앱 경로의 기본값은
-`~/Desktop/hello_flask`이며 다른 PC에서는 `--app`과 `--flask-python`으로 지정합니다.
+닫습니다. `--seat 138`처럼 시험 번호를 바꿀 수 있습니다. 기본값은 저장소 루트의
+`app.py`입니다. Ubuntu에서는 해당 루트에 `.venv-linux/bin/python`이 있으면 그
+가상환경을 사용하고, 그 외에는 시연 명령을 실행한 Python을 사용합니다.
+다른 앱 경로나 Python이 필요하면
+`--app`과 `--flask-python`으로 지정합니다.
 
 앱 없이 판정만 확인할 때는 `python multiview.py demo`를 실행합니다.
 `--jsonl output/demo.jsonl`을 추가하면 카메라별 사람·소지품 후보, 상판 변화
@@ -243,6 +329,13 @@ python multiview.py live output/reading_room.npz \
 read -rsp 'SeatSense 관리자 비밀번호: ' SEAT_ADMIN_PASSWORD && echo
 export SEAT_ADMIN_PASSWORD
 python multiview.py live output/reading_room.npz --app-url http://127.0.0.1:5000
+```
+
+Windows PowerShell에서는 다음 명령을 사용합니다.
+
+```powershell
+$env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'SeatSense 관리자 비밀번호' -AsSecureString)).Password
+.\.venv\Scripts\python.exe multiview.py live output/reading_room.npz --app-url http://127.0.0.1:5000
 ```
 
 원격 앱에는 HTTPS 주소를 사용합니다. 앱은 `POST /api/action`의

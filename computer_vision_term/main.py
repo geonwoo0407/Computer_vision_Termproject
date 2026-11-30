@@ -27,6 +27,9 @@ from seat_roi import SeatROIManager, load_view_rois, select_view_rois
 from stereo_geometry import load_calibration
 
 
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
+
+
 def load_config(path: str) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8") as config_file:
@@ -45,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run SeatSense detection on RGB video or RealSense RGB-D."
     )
-    parser.add_argument("--config", default="config.json", help="JSON config path")
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="JSON config path")
     parser.add_argument(
         "--list-cameras",
         action="store_true",
@@ -89,6 +92,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--serials",
         nargs="+",
         help="Two or more RealSense serials for multi-camera input",
+    )
+    serial_group.add_argument(
+        "--dual-realsense",
+        action="store_true",
+        help="Use the two connected RealSense RGB-D cameras in serial number order",
     )
     parser.add_argument("--camera-id", help="Camera identifier included in each result")
     parser.add_argument("--stereo", help="Stereo calibration JSON for common camera-1 XYZ in RGB-D output")
@@ -304,7 +312,7 @@ def run(args: argparse.Namespace) -> int:
     if args.app_seats and not (args.six_seats and args.app_url):
         raise ValueError("--app-seats requires --six-seats with an app URL.")
     if seat_mode:
-        if args.serials or args.stereo or args.seat_rois:
+        if args.serials or args.dual_realsense or args.stereo or args.seat_rois:
             raise ValueError("Seat preview takes one RGB source and its own desk/chair ROIs.")
         if args.confirm_seconds is not None and not (np.isfinite(args.confirm_seconds) and args.confirm_seconds >= 5):
             raise ValueError("--confirm-seconds must be finite and at least 5.")
@@ -323,9 +331,9 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("--jsonl and --grid-layout must be different files.")
     elif args.grid_layout:
         raise ValueError("--grid-layout requires --six-seats.")
-    input_type = args.input_type or config.get("input_type", "video")
+    input_type = args.input_type or ("realsense" if args.dual_realsense else config.get("input_type", "video"))
     dual_layout = args.camera_seat_rois or args.setup_seats
-    shared_owners = args.track_owners and (args.serials is not None or args.stereo is not None or dual_layout)
+    shared_owners = args.track_owners and (args.serials is not None or args.dual_realsense or args.stereo or dual_layout)
     inference_device = args.device or config.get("device", "cpu")
     # Dual inference on Jetson's CPU can leave over a second between views of one camera.
     slow_dual_tracking = shared_owners and inference_device == "cpu"
@@ -356,6 +364,20 @@ def run(args: argparse.Namespace) -> int:
     except FileNotFoundError as exc:
         raise ValueError(f"Stereo calibration file not found: {args.stereo}") from exc
     serials = args.serials
+    dual_devices = []
+    if args.dual_realsense:
+        if input_type != "realsense":
+            raise ValueError("--dual-realsense requires RealSense input")
+        dual_devices = [
+            device for device in list_realsense_devices()
+            if device.has_color_sensor and device.has_depth_sensor
+        ]
+        serials = sorted(device.serial_number for device in dual_devices)
+        if len(serials) != 2:
+            raise InputSourceError(
+                f"Expected two RealSense RGB-D cameras, found {len(serials)}. "
+                "Run --list-cameras to check the connection, or use --serials to select a pair."
+            )
     people_tracker = shared_ownership = None
     view_rois = {}
     if args.track_people or shared_owners:
@@ -394,6 +416,11 @@ def run(args: argparse.Namespace) -> int:
         width = args.width or int(config.get("realsense_width", 640))
         height = args.height or int(config.get("realsense_height", 480))
         fps = args.fps or int(config.get("realsense_fps", 30))
+        if args.fps is None and fps > 15 and any(
+            device.usb_type.startswith("2") for device in dual_devices
+        ):
+            fps = 15
+            print("Using 15 FPS for the dual RealSense USB 2 connection.", flush=True)
         if serials:
             if len(serials) < 2:
                 raise ValueError("--serials requires at least two serial numbers")
@@ -649,7 +676,8 @@ def run(args: argparse.Namespace) -> int:
             tracking_publisher.close()
         if output_file is not None:
             output_file.close()
-        cv2.destroyAllWindows()
+        if window_indices or (args.camera_only and not args.no_display):
+            cv2.destroyAllWindows()
 
     print(f"Finished normally. Processed {processed_frames} frame(s).")
     return 0

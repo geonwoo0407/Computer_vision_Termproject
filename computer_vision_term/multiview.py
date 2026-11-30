@@ -1,4 +1,4 @@
-"""Calibrate two fixed RGB cameras, fuse observations and feed the SeatSense app."""
+"""Calibrate one or two fixed RGB cameras and feed observations to SeatSense."""
 
 import argparse
 from dataclasses import asdict
@@ -14,7 +14,7 @@ import numpy as np
 from camera import InputSourceError, MultiRealSenseSource, RealSenseSource
 from desk import REFERENCE_SAMPLES, sampled_frames
 from detector import DetectorDependencyError, VisionDetector
-from main import load_config, show_camera_window
+from main import DEFAULT_CONFIG_PATH, load_config, show_camera_window
 from run_log import open_run_log
 from seat_app import SeatApp
 from seat_fusion import PATCH_CORNERS, SeatFusion, SeatView, observe_view
@@ -56,8 +56,12 @@ def select_table(window, frozen, seat, region=""):
 def calibrate(args):
     if args.file.exists():
         raise ValueError("Calibration file already exists. Choose a new filename.")
-    if len(set(args.serials)) != 2 or len(set(args.seats)) != len(args.seats):
-        raise ValueError("Camera serials and seat numbers must be distinct.")
+    if len(args.serials) not in (1, 2) or len(set(args.serials)) != len(args.serials):
+        raise ValueError("Select one or two distinct RealSense serials.")
+    if len(set(args.seats)) != len(args.seats):
+        raise ValueError("Seat numbers must be distinct.")
+    if args.stereo and len(args.serials) != 2:
+        raise ValueError("--stereo requires two cameras.")
     stereo = load_calibration(args.stereo) if args.stereo else None
     if stereo and set(stereo.serials) != set(args.serials):
         raise ValueError("The stereo calibration belongs to a different camera pair.")
@@ -78,6 +82,8 @@ def calibrate(args):
                     raise KeyboardInterrupt
                 if key == ord("f"):
                     break
+            else:
+                raise InputSourceError(f"Camera {serial} stopped before reference capture.")
             if stereo:
                 stereo.check_profile(serial, packet.intrinsics, source.fps)
             samples = [p.frame.copy() for p in islice(sampled_frames(stream, packet.frame.shape), REFERENCE_SAMPLES)]
@@ -119,18 +125,22 @@ def calibrate(args):
 def read_views(path):
     with np.load(path, allow_pickle=False) as archive:
         layout = json.loads(str(archive["views"]))
+        if len(layout) not in (1, 2):
+            raise ValueError("Expected one or two calibrated cameras.")
         views = {}
         for index, camera in enumerate(layout):
+            if camera["serial"] in views:
+                raise ValueError("Calibrated camera serials must be distinct.")
             reference = archive[f"reference_{index}"]
             views[camera["serial"]] = {
                 int(seat): SeatView(reference, spec["table"], spec["chair"])
                 for seat, spec in camera["seats"].items()
             }
-    if len(views) != 2:
-        raise ValueError("Expected two distinct calibrated cameras.")
-    left, right = views.values()
-    if not left or left.keys() != right.keys() or any(not 1 <= seat <= 288 for seat in left):
-        raise ValueError("Both cameras must cover the same selected SeatSense seats (1..288).")
+    seat_ids = next(iter(views.values())).keys()
+    if not seat_ids or any(not 1 <= seat <= 288 for seat in seat_ids):
+        raise ValueError("Select at least one SeatSense seat in 1..288.")
+    if any(seats.keys() != seat_ids for seats in views.values()):
+        raise ValueError("Both cameras must cover the same selected SeatSense seats.")
     return views
 
 
@@ -159,14 +169,21 @@ def record_observation(log, serial, stamp, observations, results, *, detector_fr
 def live(args, app, log):
     views = read_views(args.file)
     serials = list(views)
+    single_camera = len(serials) == 1
     fusion = SeatFusion(serials)
     config = load_config(args.config)
     detector = VisionDetector(model_path=config["model"], confidence=config["confidence"],
                               image_size=config["image_size"], device=config["device"],
                               target_classes=config["target_classes"])
     windows, last = {}, {}
-    with MultiRealSenseSource(serials, width=config["realsense_width"], height=config["realsense_height"],
-                              fps=config["realsense_fps"], include_depth=False) as cameras:
+    stream_options = dict(width=config["realsense_width"], height=config["realsense_height"],
+                          fps=config["realsense_fps"], include_depth=False)
+    if single_camera:
+        source = RealSenseSource(serial=serials[0], camera_id="camera_1", **stream_options)
+    else:
+        source = MultiRealSenseSource(serials, **stream_options)
+    title = "SeatSense one view" if single_camera else "SeatSense two views"
+    with source as cameras:
         for packet in cameras.frames():
             serial, captured = packet.serial_number, packet.received_monotonic
             detected = detector.process_packet(packet)
@@ -182,9 +199,14 @@ def live(args, app, log):
                     cv2.polylines(preview, [polygon], True, (0, 210, 240), 2)
                     x, y, w, h = view.chair_region
                     cv2.rectangle(preview, (x, y), (x+w, y+h), (200, 160, 30), 1)
-                    cv2.putText(preview, f"{seat} {observations[seat].table}", tuple(polygon[0]),
+                    label = f"{seat} {observations[seat].table}"
+                    if single_camera:
+                        status, state = results.get(seat, ("waiting", None))
+                        person = "" if state is None else (" person" if state[0] else " no person")
+                        label = f"Seat {seat}:{person} ({status})"
+                    cv2.putText(preview, label, tuple(polygon[0]),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 210, 240), 2)
-                show_camera_window("SeatSense two views", packet.camera_id, preview, windows)
+                show_camera_window(title, packet.camera_id, preview, windows)
                 if cv2.waitKey(1) & 255 in (27, ord("q")):
                     break
 
@@ -238,15 +260,15 @@ def seat_number(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    setup = modes.add_parser("calibrate", help="Capture empty references and select matching desk corners")
+    setup = modes.add_parser("calibrate", help="Capture empty references and select seat regions")
     setup.add_argument("file", type=Path)
-    setup.add_argument("--serials", nargs=2, required=True)
+    setup.add_argument("--serials", nargs="+", required=True, help="One or two RealSense serials")
     setup.add_argument("--seats", nargs="+", type=seat_number, required=True)
     setup.add_argument("--stereo", type=Path, help="Check selected A/B/C/D points against saved epipolar geometry")
-    setup.add_argument("--config", default="config.json")
-    capture = modes.add_parser("live", help="Start the calibrated two-camera RGB pipeline")
+    setup.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
+    capture = modes.add_parser("live", help="Start the calibrated RGB pipeline")
     capture.add_argument("file", type=Path)
-    capture.add_argument("--config", default="config.json")
+    capture.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     capture.add_argument("--no-display", action="store_true")
     simulation = modes.add_parser("demo", help="Run a synthetic two-view sequence without hardware")
     simulation.add_argument("--seat", type=seat_number, default=1)
@@ -273,7 +295,8 @@ def main():
     finally:
         if log is not None:
             log.close()
-        cv2.destroyAllWindows()
+        if args.mode == "calibrate" or (args.mode == "live" and not args.no_display):
+            cv2.destroyAllWindows()
     return 0
 
 

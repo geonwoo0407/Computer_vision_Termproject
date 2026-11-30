@@ -12,6 +12,8 @@ python app.py
 
 브라우저에서 `http://127.0.0.1:5000`을 엽니다. 학생은 **회원가입**에서 학번, 이름, 비밀번호를 등록하면 바로 로그인됩니다. 이후에는 **로그인**에서 학번으로 같은 계정의 예약을 이용합니다. 비로그인 상태에서도 잔여좌석과 배치도를 볼 수 있습니다.
 
+카메라 없이 웹앱과 비전 연동을 시연하거나 Jetson에서 RGB 영상 및 RealSense를 사용하려면 [비전 모듈의 Jetson 실행 방법](computer_vision_term/README.md#jetson-ubuntu-2204--python-310)을 참고하세요.
+
 ## Render에 시험 배포
 
 이 프로젝트에는 Render 배포 설정인 `render.yaml`이 포함되어 있습니다. 배포하면
@@ -71,7 +73,7 @@ $env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '�
 
 학생은 로그인 후 예약·이동·반납을 할 수 있습니다. 서버가 서명된 세션의 계정으로 예약 소유권을 확인합니다. 관리 및 시연 작업은 관리자 인증이 필요합니다.
 관리자 메뉴의 **학생정보**에서 가입한 학생의 이름(부분 일치) 또는 학번(정확히 일치)을 검색할 수 있습니다. 예약 권한 부여/예약자 지정 시 가입한 학생의 학번를 입력합니다. 권한 해제는 기존처럼 관리자가 수행할 수 있습니다.
-카메라 인식, 사람 추적, 짐 귀속 판단, LED 출력은 구현하지 않았습니다. warning은 향후 LED 제어에 사용할 논리값이며 실제 점등을 의미하지 않습니다.
+카메라 입력과 2D 좌석 판정은 `computer_vision_term/`에서 실행합니다. Jetson의 물리 LED 출력은 앱의 최종 점유·예약 상태를 읽는 별도 프로그램에서 제어합니다. [Jetson·ESP32 연동 안내](seat_led/README.md)
 
 ## 상태 판정
 - reserved, occupied, belongings, used(이전 이용 이력), away_since를 독립 저장합니다.

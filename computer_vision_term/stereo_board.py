@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from camera import InputSourceError, MultiRealSenseSource, list_realsense_devices
-from main import load_config
+from main import DEFAULT_CONFIG_PATH, load_config
 from stereo_geometry import board_points, calculate_3d_distance, camera_matrix, fit_stereo, ideal_pixels, load_calibration
 
 
@@ -309,7 +309,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="config.json")
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     sub = parser.add_subparsers(dest="mode", required=True)
     pattern = sub.add_parser("pattern", help="Write a print-to-scale A4 checkerboard PDF")
     pattern.add_argument("file", type=Path)
@@ -336,7 +336,8 @@ def main():
     except KeyboardInterrupt:
         return 130
     finally:
-        cv2.destroyAllWindows()
+        if args.mode != "pattern":
+            cv2.destroyAllWindows()
     return 0
 
 
