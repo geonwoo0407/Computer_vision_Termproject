@@ -100,6 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--camera-id", help="Camera identifier included in each result")
     parser.add_argument("--stereo", help="Stereo calibration JSON for common camera-1 XYZ in RGB-D output")
+    parser.add_argument("--baseline-m", type=float, help="Measured RGB lens separation in metres for a relative RGB pose")
     parser.add_argument("--model", help="Ultralytics model name or local weights path")
     parser.add_argument("--confidence", type=float, help="Detection confidence threshold")
     parser.add_argument("--device", help="Inference device: cpu, 0, 1, ...")
@@ -359,10 +360,15 @@ def run(args: argparse.Namespace) -> int:
     source = parse_source(args.source or str(config.get("source", "0")))
     serial = args.serial or (None if seat_mode else config.get("realsense_serial"))
     camera_id = args.camera_id or config.get("camera_id")
+    if args.baseline_m is not None and not args.stereo:
+        raise ValueError("--baseline-m requires --stereo with a relative RGB pose.")
     try:
-        stereo = load_calibration(args.stereo) if args.stereo else None
+        stereo = load_calibration(args.stereo, baseline_m=args.baseline_m) if args.stereo else None
     except FileNotFoundError as exc:
         raise ValueError(f"Stereo calibration file not found: {args.stereo}") from exc
+    if stereo and args.baseline_m is not None:
+        print(f"RGB relative pose | baseline {args.baseline_m:g} m | common frame {stereo.serials[0]}",
+              flush=True)
     serials = args.serials
     dual_devices = []
     if args.dual_realsense:

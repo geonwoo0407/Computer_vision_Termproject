@@ -545,8 +545,11 @@ def rgbd_replay(args):
     from shared_ownership import DualOwnership
     from stereo_geometry import load_calibration
 
+    baseline_m = getattr(args, "baseline_m", None)
+    if baseline_m is not None and not args.stereo:
+        raise ValueError("--baseline-m requires --stereo with a relative RGB pose.")
     try:
-        calibration = load_calibration(args.stereo) if args.stereo else None
+        calibration = load_calibration(args.stereo, baseline_m=baseline_m) if args.stereo else None
     except FileNotFoundError as exc:
         raise ValueError(f"Stereo calibration file not found: {args.stereo}") from exc
     specs = [read_clock(folder) for folder in args.recordings]
@@ -667,6 +670,7 @@ def main():
     rgbd = commands.add_parser("rgbd-replay", help="Replay two recorded RGB-D views with the live tracker")
     rgbd.add_argument("recordings", type=Path, nargs=2, metavar="RECORDING")
     rgbd.add_argument("--stereo", type=Path)
+    rgbd.add_argument("--baseline-m", type=float, help="Measured RGB lens separation in metres for a relative RGB pose")
     rgbd.add_argument("--camera-seat-rois", action="append", metavar="SERIAL=FILE",
                       help="Use one ROI layout per recording, with or without stereo calibration")
     rgbd.add_argument("--output", type=Path, required=True)

@@ -87,10 +87,11 @@ class StereoCalibration:
 
     def check_profile(self, serial, intr, fps):
         saved = self.get_camera_intrinsics(serial)
+        saved_fps = self.metadata["fps"][serial]
         if ((saved.width, saved.height, saved.distortion_model) != (intr.width, intr.height, intr.distortion_model)
                 or not np.allclose(camera_matrix(saved), camera_matrix(intr))
                 or not np.allclose(saved.coefficients, intr.coefficients)
-                or not np.isclose(self.metadata["fps"][serial], fps)):
+                or (saved_fps is not None and not np.isclose(saved_fps, fps))):
             raise ValueError(f"RGB profile/FPS changed for {serial}. Use the saved profile or recalibrate.")
 
     def transform_to_common_frame(self, serial, point):
@@ -142,8 +143,22 @@ class StereoCalibration:
             stream.write(encoded + "\n")
 
 
-def load_calibration(path):
+def load_calibration(path, *, baseline_m=None):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("format") == "seatsense_rgb_stereo_relative_v1":
+        from rgb_stereo import RgbStereoCalibration
+
+        if baseline_m is None or not np.isfinite(baseline_m) or baseline_m <= 0:
+            raise ValueError("Relative RGB pose needs --baseline-m with the measured RGB lens separation in metres.")
+        pose = RgbStereoCalibration.from_data(data)
+        transform = np.eye(4)
+        transform[:3, :3] = pose.rotation
+        transform[:3, 3] = baseline_m * pose.translation
+        # This pose file stores RGB intrinsics but does not specify a capture frame rate.
+        return StereoCalibration(pose.serials, dict(zip(pose.serials, pose.intrinsics)), transform,
+                                 {"fps": dict.fromkeys(pose.serials), "baseline_m": baseline_m})
+    if baseline_m is not None:
+        raise ValueError("--baseline-m applies only to a relative RGB pose. Metric calibrations already include scale.")
     if data.get("version") != 1:
         raise ValueError("Unknown stereo calibration format.")
     return StereoCalibration(tuple(data["serials"]),
