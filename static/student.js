@@ -61,6 +61,17 @@ function updateStudentDialog() {
     if (seat.mine) {
       prompt = '내가 배정받은 좌석입니다.';
       label = '좌석배정표'; confirmAction = () => { closeStudentDialog(); location.hash = 'ticket'; };
+    } else if (unreservedOccupied(seat)) {
+      prompt = '지금 이 좌석은 누군가 사용 중입니다.';
+      if (!state.viewer_name) {
+        label = '로그인'; confirmAction = () => location.assign('/login#seat-' + seat.id);
+      } else if (mine) {
+        prompt += ' 이미 예약한 좌석이 있습니다.';
+        label = '확인'; dismiss = ''; confirmAction = closeStudentDialog;
+      } else {
+        label = '그럼에도 예약하겠습니다'; needsServer = true;
+        confirmAction = () => send({action:'reserve', seat_id:seat.id, confirm_occupied:true});
+      }
     } else if (seat.color !== 'empty') {
       prompt = '현재 이용 중인 좌석입니다.'; label = '확인'; dismiss = ''; confirmAction = closeStudentDialog;
     } else if (!state.viewer_name) {

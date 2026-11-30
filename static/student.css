@@ -27,7 +27,7 @@ body[data-role=student] main {max-width:900px; padding:0 0 20px}
 #favorite-list {margin:0 16px; flex-wrap:wrap}
 #favorite-list a,.secondary-actions a {color:#245780}
 #map {padding:0 8px 8px}
-.map-legend {display:flex; justify-content:center; gap:28px; padding:14px; font-size:14px}
+.map-legend {display:flex; flex-wrap:wrap; justify-content:center; gap:28px; padding:14px; font-size:14px}
 #map .floor {border-radius:4px; max-height:76svh; background:white}
 .ticket-rows {margin:0; border:1px solid #d7dce2; border-radius:4px}
 .ticket-rows div {display:grid; grid-template-columns:minmax(70px,30%) 1fr; gap:14px; padding:17px 12px}

@@ -118,9 +118,15 @@ function adminSeatState(seat) {
   if (adminLabels.has(seat.admin_status)) return seat.admin_status;
   return seat.color === 'empty' ? 'available' : 'in-use';
 }
+function unreservedOccupied(seat) {
+  return seat.occupied && !seat.reserved;
+}
 function seatLabel(seat) {
   if (role === 'admin') return adminLabels.get(adminSeatState(seat));
-  if (role === 'student') return seat.color === 'empty' ? '예약 가능' : '이용 중';
+  if (role === 'student') {
+    if (unreservedOccupied(seat)) return '미예약 이용 중';
+    return seat.color === 'empty' ? '예약 가능' : '이용 중';
+  }
   return seat.status;
 }
 function drawMap() {
@@ -132,7 +138,8 @@ function drawMap() {
       desk.className = 'desk';
       desk.dataset.adminState = adminSeatState(s);
     } else {
-      desk.className = 'desk ' + (role === 'student' && s.color !== 'empty' ? 'reserved' : s.color);
+      const color = role === 'student' && s.color !== 'empty' && !unreservedOccupied(s) ? 'reserved' : s.color;
+      desk.className = 'desk ' + color;
     }
     desk.setAttribute('aria-pressed', String(selected === s.id));
     desk.replaceChildren(element('strong', String(s.id).padStart(2,'0')),

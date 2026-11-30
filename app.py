@@ -335,7 +335,10 @@ def create_app(database=None):
             previous_owner = s['owner_id']
             if act in ('reserve','grant','assign_owner'):
                 if act == 'reserve' and not available(s):
-                    return jsonify(error='현재 예약할 수 없는 좌석입니다.'),409
+                    if s['reserved'] or not s['occupied']:
+                        return jsonify(error='현재 예약할 수 없는 좌석입니다.'),409
+                    if data.get('confirm_occupied') is not True:
+                        return jsonify(error='지금 이 좌석은 누군가 사용 중입니다. 사용 중인 좌석임을 확인한 뒤 예약해 주세요.'),409
                 if act == 'assign_owner' and not s['reserved']:
                     return jsonify(error='예약된 좌석만 소유자를 지정할 수 있습니다.'),409
                 owner = g.student['id'] if g.student else None
