@@ -289,7 +289,7 @@ class SeatROIManager:
             return []
 
         width, height = frame_size
-        scaled_seats = self._scaled_seats(width, height)
+        scaled_seats = self.scaled_seats(width, height)
         subjects = [(index, item) for index, item in enumerate(detections)
                     if not people_only or item["class_name"] == "person"]
         for _, detection in subjects:
@@ -351,7 +351,7 @@ class SeatROIManager:
 
     def seat_at(self, point, frame_size):
         """Return a unique seat at an image point."""
-        matches = [seat["seat_id"] for seat in self._scaled_seats(*frame_size)
+        matches = [seat["seat_id"] for seat in self.scaled_seats(*frame_size)
                    if cv2.pointPolygonTest(seat["polygon"], point, False) >= 0]
         return matches[0] if self.calibrated and len(matches) == 1 else None
 
@@ -359,7 +359,7 @@ class SeatROIManager:
         """Find a desk zone without assigning a seat to the object."""
         if not self.calibrated:
             return None
-        matches = [seat["seat_id"] for seat in self._scaled_seats(*frame_size)
+        matches = [seat["seat_id"] for seat in self.scaled_seats(*frame_size)
                    if cv2.pointPolygonTest(seat.get("desk", seat["polygon"]), tuple(map(float, point)), False) >= 0]
         return matches[0] if len(matches) == 1 else None
 
@@ -373,7 +373,7 @@ class SeatROIManager:
         center = ((x1 + x2) / 2, (y1 + y2) / 2)
         polygon = rectangle_polygon((x1, y1, x2, y2))
         margin = .065 * min(frame_size)
-        desks = self._scaled_seats(*frame_size)
+        desks = self.scaled_seats(*frame_size)
         for padding in (0, margin):
             if padding:
                 polygon = rectangle_polygon((x1 - padding, y1 - padding, x2 + padding, y2 + padding))
@@ -395,13 +395,13 @@ class SeatROIManager:
         return {
             seat["seat_id"]: [item for item, point in people
                               if cv2.pointPolygonTest(seat["polygon"], point, False) >= 0]
-            for seat in self._scaled_seats(*frame_size)
+            for seat in self.scaled_seats(*frame_size)
         }
 
     def draw(self, frame: np.ndarray, *, labels=None) -> np.ndarray:
         height, width = frame.shape[:2]
         color = (80, 220, 255) if self.calibrated else (80, 80, 255)
-        for seat in self._scaled_seats(width, height):
+        for seat in self.scaled_seats(width, height):
             polygon = np.rint(seat["polygon"]).astype(np.int32)
             cv2.polylines(frame, [polygon], True, color, 2)
             if "desk" in seat:
@@ -425,7 +425,7 @@ class SeatROIManager:
             )
         return frame
 
-    def _scaled_seats(self, width: int, height: int) -> list[dict[str, Any]]:
+    def scaled_seats(self, width: int, height: int) -> list[dict[str, Any]]:
         scale = np.asarray(
             [width / self.reference_width, height / self.reference_height],
             dtype=np.float32,

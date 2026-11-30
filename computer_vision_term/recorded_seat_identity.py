@@ -63,8 +63,9 @@ def appearance_distance(first, second):
 class RecordedSeatIdentities:
     """Assignments are local to a recording, with one person per registered seat."""
 
-    def __init__(self, rois, returns=()):
+    def __init__(self, rois, returns=(), *, sample_gap_s=0.):
         self.rois = rois
+        self.sample_gap_s = sample_gap_s
         self.returns = iter(sorted(returns))
         self.next_return = next(self.returns, None)
         self.returned = {}
@@ -77,7 +78,7 @@ class RecordedSeatIdentities:
 
     def _confirmed(self, track, seat, now, anchor, seconds, max_motion):
         proof = self.pending.get(track)
-        if (proof is None or proof.seat != seat or now - proof.last > .28
+        if (proof is None or proof.seat != seat or now - proof.last > max(.28, self.sample_gap_s)
                 or hypot(anchor[0] - proof.anchor[0], anchor[1] - proof.anchor[1]) > max_motion):
             self.pending[track] = SeatEvidence(seat, now, now, anchor)
             return False
@@ -164,7 +165,8 @@ class RecordedSeatIdentities:
             for person in people:
                 memberships.setdefault(id(person), []).append(seat)
         candidates = {}
-        self.pending = {track: proof for track, proof in self.pending.items() if now - proof.last <= .28}
+        self.pending = {track: proof for track, proof in self.pending.items()
+                        if now - proof.last <= max(.28, self.sample_gap_s)}
         for item in detections:
             if item["class_name"] != "person":
                 continue
@@ -190,7 +192,7 @@ class RecordedSeatIdentities:
             item, anchor, scale = candidate
             elapsed = now - state.last_seen
             reid_agrees = state.reid is not None and item.get("global_track_id") == state.reid
-            if elapsed > (1.2 if reid_agrees else .75):
+            if elapsed > max(1.2 if reid_agrees else .75, self.sample_gap_s):
                 continue
             distance = hypot(anchor[0] - state.anchor[0], anchor[1] - state.anchor[1]) / scale
             if distance > (.65 if elapsed <= .28 or reid_agrees else .45):

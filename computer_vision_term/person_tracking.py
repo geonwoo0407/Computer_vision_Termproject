@@ -157,7 +157,8 @@ def local_cost(obs, previous, predicted, dt):
 
 
 class CameraTracks:
-    def __init__(self):
+    def __init__(self, *, sample_gap_s=0.):
+        self.track_ttl_s = max(LOCAL_TTL_S, sample_gap_s)
         self.tracks = []
         self.next_number = 1
         self.gray = None
@@ -166,7 +167,7 @@ class CameraTracks:
     def update(self, frame, people, stamp):
         if self.stamp is not None and stamp <= self.stamp:
             raise ValueError("Person tracking requires increasing capture time per camera.")
-        self.tracks = [t for t in self.tracks if stamp - t.stamp <= LOCAL_TTL_S]
+        self.tracks = [t for t in self.tracks if stamp - t.stamp <= self.track_ttl_s]
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         observations = []
         for person in people:
@@ -208,13 +209,15 @@ class CameraTracks:
 
 
 class TwoCameraPeople:
-    def __init__(self, serials, *, appearance_only=False, layouts=None):
+    def __init__(self, serials, *, appearance_only=False, layouts=None, sample_gap_s=0.):
         self.serials = tuple(serials)
         if len(self.serials) != 2 or len(set(self.serials)) != 2:
             raise ValueError("Person tracking needs exactly two different cameras. Connect two cameras or specify --serials.")
         self.appearance_only = appearance_only
         self.mode = "rgb_appearance" if appearance_only else "rgbd_geometry"
-        self.views = {s: CameraTracks() for s in self.serials}
+        self.views = {s: CameraTracks(sample_gap_s=sample_gap_s) for s in self.serials}
+        self.pair_gap_s = max(PAIR_GAP_S, sample_gap_s)
+        self.seat_gap_s = max(.36, sample_gap_s)
         self.layouts = layouts or {}
         self.used_seat_pairs = set()
         self.pending = {}
@@ -236,7 +239,7 @@ class TwoCameraPeople:
             seat = seat if seat and regions.count(seat) == 1 else None
             point = center(track.obs.box)
             scale = track.obs.box[3] - track.obs.box[1]
-            if (seat is None or seat != track.seat or stamp - track.seat_seen > .36
+            if (seat is None or seat != track.seat or stamp - track.seat_seen > self.seat_gap_s
                     or track.seat_anchor is None or np.linalg.norm(point - track.seat_anchor) > max(12, .20 * scale)):
                 track.seat_since = stamp
                 track.seat_anchor = point
@@ -289,7 +292,7 @@ class TwoCameraPeople:
             a, b = left[i], right[j]
             key = (a.number, b.number)
             start, last, count = self.votes.get(key, (now, now, 0))
-            if now - last > PAIR_GAP_S:
+            if now - last > self.pair_gap_s:
                 start, count = now, 0
             count = min(required, count + 1)
             votes[key] = (start, now, count)

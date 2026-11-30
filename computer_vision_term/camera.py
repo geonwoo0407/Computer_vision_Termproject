@@ -490,16 +490,17 @@ class MultiRealSenseSource:
                     f"RealSense capture failed for {camera_id}: {exc}"
                 ) from exc
 
-            emitted = False
+            ready = []
             for frame_queue in self._queues.values():
                 try:
                     packet = frame_queue.get_nowait()
                 except queue.Empty:
                     continue
-                emitted = True
-                yield packet
-
-            if not emitted:
+                ready.append(packet)
+            # Read all ready views before the caller starts inference on the first one.
+            if ready:
+                yield from ready
+            else:
                 if not any(thread.is_alive() for thread in self._threads):
                     break
                 time.sleep(0.001)

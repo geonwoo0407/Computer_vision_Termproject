@@ -15,7 +15,7 @@ from seat_fusion import MAX_SAMPLE_GAP
 
 
 class SeatApp:
-    def __init__(self, url):
+    def __init__(self, url, *, max_observation_age=MAX_SAMPLE_GAP):
         address = urlsplit(url)
         if (not address.hostname or address.username or address.password or address.query
                 or address.fragment or address.path not in ("", "/")):
@@ -27,6 +27,7 @@ class SeatApp:
         else:
             raise ValueError("Use HTTPS for a remote SeatSense server or HTTP on localhost.")
         self.host, self.port = address.hostname, address.port
+        self.max_observation_age = max_observation_age
         password = os.getenv("SEAT_ADMIN_PASSWORD")
         if not password and sys.stdin.isatty():
             password = getpass("SeatSense 앱 관리자 비밀번호: ")
@@ -39,7 +40,7 @@ class SeatApp:
 
     def send(self, seat, state, captured):
         now = time.monotonic()
-        if self.delivered.get(seat) == state or now < self.retry_at or now-captured > MAX_SAMPLE_GAP:
+        if self.delivered.get(seat) == state or now < self.retry_at or not 0 <= now-captured <= self.max_observation_age:
             return
         payload = dict(action="detect", source="camera", seat_id=seat,
                        occupied=state[0], belongings=state[1])
@@ -66,13 +67,10 @@ class SeatApp:
         print(f"SeatSense updated seat {seat}", flush=True)
 
 
-class GridPublisher:
-    """Keep only the latest six observations while the network worker is busy."""
+class SeatPublisher:
+    """Keep only the latest observations while the network worker is busy."""
 
     def __init__(self, app, seat_ids):
-        if (not isinstance(seat_ids, (tuple, list)) or len(seat_ids) != 6
-                or not all(type(s) is int and 1 <= s <= 288 for s in seat_ids) or len(set(seat_ids)) != 6):
-            raise ValueError("--app-seats requires six distinct SeatSense seat numbers (1..288).")
         self.app = app
         self.seat_ids = tuple(seat_ids)
         self.latest = {}
@@ -82,14 +80,7 @@ class GridPublisher:
         self.worker = threading.Thread(target=self._run, name="SeatSense-app")
         self.worker.start()
 
-    def update(self, seats, captured):
-        latest = {}
-        for seat in seats:
-            number = self.seat_ids[seat["slot"] - 1]
-            seat["app_seat_id"] = number
-            if seat["confirmed_this_frame"]:
-                state = seat["state"]
-                latest[number] = ((state == "occupied", state == "away"), captured)
+    def submit(self, latest):
         with self.changed:
             self.latest = latest
             self.pending = True
@@ -122,3 +113,21 @@ class GridPublisher:
             self.stopping = True
             self.changed.notify()
         self.worker.join()
+
+
+class GridPublisher(SeatPublisher):
+    def __init__(self, app, seat_ids):
+        if (not isinstance(seat_ids, (tuple, list)) or len(seat_ids) != 6
+                or not all(type(s) is int and 1 <= s <= 288 for s in seat_ids) or len(set(seat_ids)) != 6):
+            raise ValueError("--app-seats requires six distinct SeatSense seat numbers (1..288).")
+        super().__init__(app, seat_ids)
+
+    def update(self, seats, captured):
+        latest = {}
+        for seat in seats:
+            number = self.seat_ids[seat["slot"] - 1]
+            seat["app_seat_id"] = number
+            if seat["confirmed_this_frame"]:
+                state = seat["state"]
+                latest[number] = ((state == "occupied", state == "away"), captured)
+        self.submit(latest)

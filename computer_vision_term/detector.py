@@ -187,7 +187,9 @@ class VisionDetector:
         output = frame.copy()
         depth_limit = result.get("owner_depth_threshold_m")
         labels = []
-        for detection in result["detections"]:
+        detections = result["detections"]
+        candidates = result.get("track_candidates", ())
+        for detection in (*detections, *candidates):
             x1, y1, x2, y2 = detection["bbox"]
             class_name = detection["class_name"]
             confidence = detection["confidence"]
@@ -212,7 +214,8 @@ class VisionDetector:
             else:
                 label = f"{class_name} {confidence:.2f}"
                 if track_id is not None:
-                    label += f" ID {track_id}"
+                    label += (f" Local:{abs(track_id)}" if "track_candidates" in result
+                              else f" ID {track_id}")
             if "owner_id" in detection:
                 cv2.rectangle(output, (x1, y1), (x2, y2), (24, 24, 24), 5)
             cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)
@@ -281,6 +284,8 @@ class VisionDetector:
         if depth_limit is not None:
             scope = "shared" if result.get("shared_owner_mode") else "local"
             status += f" | dZ limit {depth_limit:.2f}m | {scope}"
+        if "track_candidates" in result and not detections and not candidates:
+            status += " | no detections"
         if "seat_bindings" in result and depth_limit is None:
             return output
         cv2.putText(

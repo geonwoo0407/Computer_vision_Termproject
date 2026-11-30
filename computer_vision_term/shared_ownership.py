@@ -67,10 +67,11 @@ def spatial_point(item):
 class ViewOwnership:
     """Keep independent image tracks and depth-based ownership evidence per camera."""
 
-    def __init__(self, rois=None):
-        self.owners = RecordedOwnership(require_depth=True)
+    def __init__(self, rois=None, *, sample_gap_s=0.):
+        self.sample_gap_s = sample_gap_s
+        self.owners = RecordedOwnership(require_depth=True, sample_gap_s=sample_gap_s)
         self.rois = rois
-        self.seats = RecordedSeatIdentities(rois) if rois else None
+        self.seats = RecordedSeatIdentities(rois, sample_gap_s=sample_gap_s) if rois else None
         self.object_trackers = {}
         self.object_ids = {}
         self.confirmed_objects = set()
@@ -90,7 +91,7 @@ class ViewOwnership:
                 groups["bag" if kind in BAG_CLASSES else kind].append(item)
                 item["track_id"] = None
         for kind in groups.keys() - self.object_trackers.keys():
-            self.object_trackers[kind] = CameraTracks()
+            self.object_trackers[kind] = CameraTracks(sample_gap_s=self.sample_gap_s)
         for kind, tracker in self.object_trackers.items():
             objects = groups[kind]
             for item, local in zip(objects, tracker.update(frame, objects, stamp), strict=True):
@@ -119,8 +120,11 @@ class ViewOwnership:
 
 
 class SharedOwnership:
-    def __init__(self, serials, *, layouts=None, geometry=True):
-        self.views = {serial: ViewOwnership((layouts or {}).get(serial)) for serial in serials}
+    def __init__(self, serials, *, layouts=None, geometry=True, sample_gap_s=0.):
+        self.views = {serial: ViewOwnership((layouts or {}).get(serial), sample_gap_s=sample_gap_s)
+                      for serial in serials}
+        self.match_gap_s = max(MATCH_GAP_S, sample_gap_s)
+        self.unowned_memory_s = max(UNOWNED_MEMORY_S, sample_gap_s)
         self.geometry = geometry
         self.reservations = {}
         self.person_tracks = {}
@@ -271,7 +275,7 @@ class SharedOwnership:
                 continue
             for entity, sighting in entries.items():
                 track = self._object(other, entity)
-                memory = ITEM_MEMORY_S if track in self.owners else UNOWNED_MEMORY_S
+                memory = ITEM_MEMORY_S if track in self.owners else self.unowned_memory_s
                 if (abs(stamp - sighting.stamp) <= memory
                         and (track not in newest or newest[track].stamp < sighting.stamp)):
                     newest[track] = sighting
@@ -289,7 +293,7 @@ class SharedOwnership:
         appearance = torso_descriptor(frame, item["bbox"], person=False)
         old = self.sightings[serial].get(self._object_key(item))
         anchor, since = center, stamp
-        if old and old.desk == desk and stamp - old.stamp <= MATCH_GAP_S:
+        if old and old.desk == desk and stamp - old.stamp <= self.match_gap_s:
             width = item["bbox"][2] - item["bbox"][0]
             height = item["bbox"][3] - item["bbox"][1]
             tolerance = .24 if item["class_name"] == "laptop" else .12
@@ -310,7 +314,7 @@ class SharedOwnership:
             candidates = [s for _, s in other if same_zone(s)]
             here = [s for _, s in incoming if same_zone(s)]
             if current.kind == "laptop":
-                recent = [s for s in candidates if abs(current.stamp - s.stamp) <= MATCH_GAP_S]
+                recent = [s for s in candidates if abs(current.stamp - s.stamp) <= self.match_gap_s]
                 candidates = recent or candidates
                 if ((local in self.owners or track in self.owners)
                         and self._clear_laptop(current, here) and self._clear_laptop(previous, candidates)):
@@ -318,7 +322,7 @@ class SharedOwnership:
             elif len(here) == 1 and len(candidates) == 1 and (local in self.owners or track in self.owners):
                 return 0.
         first, second = self.owners.get(local), self.owners.get(track)
-        if (first and second and abs(current.stamp - previous.stamp) <= MATCH_GAP_S
+        if (first and second and abs(current.stamp - previous.stamp) <= self.match_gap_s
                 and canonical(first.person, self.person_redirects) == canonical(second.person, self.person_redirects)
                 and (current.desk is None or previous.desk is None or current.desk == previous.desk)):
             distance = object_distance(current.appearance, previous.appearance)
@@ -351,7 +355,7 @@ class SharedOwnership:
                 if compatible_kind(item["class_name"], sighting.kind) and self._compatible_ownership(local, track):
                     costs[row, col] = self._object_cost(current, sighting, local, track, incoming, other)
         self.votes = {key: evidence for key, evidence in self.votes.items()
-                      if stamp - evidence[0] <= MATCH_GAP_S}
+                      if stamp - evidence[0] <= self.match_gap_s}
         previous = {key: self.votes.pop(key) for key in list(self.votes) if key[0] == serial}
         for row, col in unique_matches(costs, ITEM_MARGIN_M):
             item, _ = incoming[row]
@@ -486,10 +490,13 @@ def add_common_positions(calibration, result):
 class DualOwnership:
     """Run the same RGB-D owner tracking on live and recorded input."""
 
-    def __init__(self, serials, *, calibration=None, layouts=None):
+    def __init__(self, serials, *, calibration=None, layouts=None, sample_gap_s=0., show_candidates=False):
         self.calibration = calibration
-        self.people = TwoCameraPeople(serials, appearance_only=calibration is None, layouts=layouts)
-        self.owners = SharedOwnership(serials, layouts=layouts, geometry=calibration is not None)
+        self.show_candidates = show_candidates
+        self.people = TwoCameraPeople(serials, appearance_only=calibration is None, layouts=layouts,
+                                      sample_gap_s=sample_gap_s)
+        self.owners = SharedOwnership(serials, layouts=layouts, geometry=calibration is not None,
+                                      sample_gap_s=sample_gap_s)
         self.latest = {}
         self.revision = 0
 
@@ -513,7 +520,11 @@ class DualOwnership:
         if self.calibration is not None:
             add_common_positions(self.calibration, result)
         self.people.update(frame, result)
+        candidates = result["detections"]
         self.owners.update(frame, result)
+        if self.show_candidates:
+            confirmed = {id(item) for item in result["detections"]}
+            result["track_candidates"] = [item for item in candidates if id(item) not in confirmed]
         serial = result["serial_number"]
         self.latest[serial] = result
         self._note_visible_seats(result)

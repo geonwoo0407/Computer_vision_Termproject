@@ -66,12 +66,13 @@ def motion_difference(first, second):
 
 
 class RecordedOwnership:
-    def __init__(self, *, require_depth=False):
+    def __init__(self, *, require_depth=False, sample_gap_s=0.):
         self.require_depth = require_depth
+        self.sample_gap_s = max(MAX_GAP_SECONDS, sample_gap_s)
         self.tracks = {}
         self.carry = {}
-        self.people = IdentityRegistry("P", person=True)
-        self.objects = IdentityRegistry("O")
+        self.people = IdentityRegistry("P", person=True, sample_gap_s=sample_gap_s)
+        self.objects = IdentityRegistry("O", sample_gap_s=sample_gap_s)
         self.owner_by_item = {}
         self.owner_by_seat = {}
         self.display_tracks = {}
@@ -102,7 +103,7 @@ class RecordedOwnership:
                 continue
             if kind != state.kind and not (kind in BAG_CLASSES and state.kind in BAG_CLASSES):
                 continue
-            if state.hits < 3 and now - state.last_seen > MAX_GAP_SECONDS:
+            if state.hits < 3 and now - state.last_seen > self.sample_gap_s:
                 state.hits = 0
             state.last_seen = now
             state.hits += item["confidence"] >= high
@@ -142,7 +143,7 @@ class RecordedOwnership:
             if person.get("seat_id") is not None:
                 self.owner_by_seat[person["seat_id"]] = key
         self.desk_evidence = {key: evidence for key, evidence in self.desk_evidence.items()
-                              if now - evidence.time <= MAX_GAP_SECONDS}
+                              if now - evidence.time <= self.sample_gap_s}
         for item in items:
             if depth_required and len(people) == 1 and (gap := depth_difference(people[0], item)) is not None:
                 item["reference_depth_gap_m"] = round(gap, 4)
@@ -216,7 +217,8 @@ class RecordedOwnership:
             self.desk_evidence[key] = DeskEvidence(candidate, center, person_center, now, frame)
             return
         if frame == evidence.frame + 1:
-            evidence.observed += max(0.0, now - evidence.time)
+            # Sparse snapshots cannot prove the full interval was continuously occupied.
+            evidence.observed += min(MAX_GAP_SECONDS, max(0.0, now - evidence.time))
         evidence.time, evidence.frame = now, frame
         if evidence.observed >= CARRY_SECONDS - 1e-9:
             self.owner_by_item[key] = candidate

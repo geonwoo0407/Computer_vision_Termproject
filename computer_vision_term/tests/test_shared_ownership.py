@@ -9,7 +9,7 @@ import numpy as np
 
 from camera import CameraIntrinsics, FramePacket
 from main import build_parser, run
-from shared_ownership import CalibratedOwnership, ITEM_MEMORY_S, SharedOwnership
+from shared_ownership import CalibratedOwnership, DualOwnership, ITEM_MEMORY_S, SharedOwnership
 from stereo_geometry import StereoCalibration
 
 
@@ -28,6 +28,42 @@ class SharedOwnershipTests(unittest.TestCase):
 
     def feed(self, serial, stamp, *detections):
         self.tracker.fuse(serial, stamp, detections)
+
+    def test_slow_live_frames_show_local_candidates_and_confirm_shared_tracks(self):
+        from seat_roi import SeatROIManager
+
+        serials = ("front", "rear")
+        layout = SeatROIManager({"image_size": {"width": 160, "height": 120}, "calibrated": True,
+                                 "seats": [{"seat_id": "7", "rectangle": [24, 59, 94, 75],
+                                            "desk_rectangle": [95, 77, 155, 116]}]})
+        tracker = DualOwnership(serials, layouts=dict.fromkeys(serials, layout),
+                                sample_gap_s=2., show_candidates=True)
+        frame = np.zeros((120, 160, 3), np.uint8)
+        frame[6:107, 22:100] = (40, 70, 190)
+        frame[82:114, 101:151] = (90, 100, 100)
+        by_view = {}
+        for index in range(17):
+            for side, serial in enumerate(serials):
+                stamp = index * 1.5 + .02 * side
+                person = dict(class_name="person", bbox=[22, 6, 100, 107], center=[61, 56.5],
+                              depth_m=2., confidence=.94)
+                laptop = dict(class_name="laptop", bbox=[101, 82, 151, 114], center=[126, 98],
+                              depth_m=2.2 if not side else 2.7, confidence=.92)
+                result = dict(serial_number=serial, timestamp=stamp, frame_id=index,
+                              capture_monotonic_s=stamp, depth_available=True, detections=[person, laptop])
+                tracker.update(frame, result)
+                if not index:
+                    self.assertFalse(result["detections"])
+                    self.assertTrue(all(item["track_id"] is not None for item in result["track_candidates"]))
+                by_view[serial] = {item["class_name"]: item for item in result["detections"]}
+        front, rear = (by_view[s] for s in serials)
+        for kind in ("person", "laptop"):
+            self.assertIsNotNone(front[kind]["stable_track_id"])
+            self.assertEqual(front[kind]["stable_track_id"], rear[kind]["stable_track_id"])
+        self.assertEqual(front["person"]["seat_id"], "7")
+        self.assertEqual(rear["person"]["seat_id"], "7")
+        self.assertIsNotNone(front["person"]["owner_id"])
+        self.assertEqual(front["person"]["owner_id"], rear["laptop"]["owner_id"])
 
     def test_two_people_share_only_their_respective_reid_owner(self):
         front = [person("P001", "1"), person("P002", "2")]

@@ -113,10 +113,13 @@ def combine(left, right):
 class SeatFusion:
     """Consume each fresh pair once; missing or uncertain evidence breaks a streak."""
 
-    def __init__(self, serials):
+    def __init__(self, serials, *, combine_views=combine, max_age=MAX_SAMPLE_GAP, max_gap=MAX_SAMPLE_GAP):
         if len(serials) != 2 or len(set(serials)) != 2:
             raise ValueError("Two distinct camera serials are required.")
         self.serials = tuple(serials)
+        self.combine_views = combine_views
+        self.max_age = max_age
+        self.max_gap = max_gap
         self.frames = {}
         self.last_seen = {}
         self.streaks = {}
@@ -124,7 +127,7 @@ class SeatFusion:
     def update(self, serial, captured, views, now):
         if serial not in self.serials:
             raise ValueError("Unexpected camera for this calibration.")
-        if not math.isfinite(captured) or not 0 <= now-captured <= MAX_SAMPLE_GAP:
+        if not math.isfinite(captured) or not 0 <= now-captured <= self.max_age:
             return {}
         if captured <= self.last_seen.get(serial, -math.inf):
             return {}
@@ -133,7 +136,7 @@ class SeatFusion:
         if len(self.frames) < 2:
             return {}
         first, second = (self.frames[key] for key in self.serials)
-        if abs(first[0]-second[0]) > MAX_PAIR_SKEW or now-min(first[0], second[0]) > MAX_SAMPLE_GAP:
+        if abs(first[0]-second[0]) > MAX_PAIR_SKEW or now-min(first[0], second[0]) > self.max_age:
             older = min(self.frames, key=lambda key: self.frames[key][0])
             del self.frames[older]
             return {}
@@ -141,13 +144,13 @@ class SeatFusion:
         stamp = max(first[0], second[0])
         result = {}
         for seat in first[1].keys() & second[1].keys():
-            state = combine(first[1][seat], second[1][seat])
+            state = self.combine_views(first[1][seat], second[1][seat])
             if state is None:
                 self.streaks.pop(seat, None)
                 result[seat] = ("uncertain", None)
                 continue
             previous, start, last, count = self.streaks.get(seat, (None, stamp, stamp, 0))
-            if previous != state or stamp-last > MAX_SAMPLE_GAP:
+            if previous != state or stamp-last > self.max_gap:
                 start, count = stamp, 0
             self.streaks[seat] = (state, start, stamp, count+1)
             delay = PRESENCE_SECONDS if any(state) else EMPTY_SECONDS

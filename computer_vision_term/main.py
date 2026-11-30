@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     modes.add_argument("--track-people", action="store_true",
                        help="Match person IDs across two RealSense views. Add --stereo to use RGB and common 3D position.")
     parser.add_argument("--grid-layout", type=Path, help="Six-seat ROI file (default: output/seat_grid_3x2.json)")
-    parser.add_argument("--app-url", help="SeatSense base URL for confirmed six-seat observations")
+    parser.add_argument("--app-url", help="SeatSense base URL for confirmed tracking or six-seat observations")
     parser.add_argument("--app-seats", nargs=6, type=int, metavar="SEAT",
                         help="Six app seat numbers in camera slot order (far row first, then near row)")
     parser.add_argument("--desk-roi", nargs=4, type=int, metavar=("X", "Y", "W", "H"))
@@ -301,8 +301,8 @@ def run(args: argparse.Namespace) -> int:
 
     config = load_config(args.config)
     seat_mode = args.single_seat or args.six_seats
-    if (args.app_url or args.app_seats) and not (args.six_seats and args.app_url):
-        raise ValueError("--app-seats and --app-url require --six-seats with an app URL.")
+    if args.app_seats and not (args.six_seats and args.app_url):
+        raise ValueError("--app-seats requires --six-seats with an app URL.")
     if seat_mode:
         if args.serials or args.stereo or args.seat_rois:
             raise ValueError("Seat preview takes one RGB source and its own desk/chair ROIs.")
@@ -326,6 +326,13 @@ def run(args: argparse.Namespace) -> int:
     input_type = args.input_type or config.get("input_type", "video")
     dual_layout = args.camera_seat_rois or args.setup_seats
     shared_owners = args.track_owners and (args.serials is not None or args.stereo is not None or dual_layout)
+    inference_device = args.device or config.get("device", "cpu")
+    # Dual inference on Jetson's CPU can leave over a second between views of one camera.
+    slow_dual_tracking = shared_owners and inference_device == "cpu"
+    sample_gap_s = 2.0 if slow_dual_tracking else 0.
+    publish_tracks = bool(args.app_url and args.track_owners and dual_layout)
+    if args.app_url and not (args.six_seats or publish_tracks):
+        raise ValueError("--app-url requires --six-seats or --track-owners with two registered camera layouts.")
     if args.track_owners and input_type != "realsense":
         raise ValueError("--track-owners requires RealSense RGB-D input.")
     if dual_layout and (not args.track_owners or args.seat_rois or args.serial):
@@ -333,6 +340,10 @@ def run(args: argparse.Namespace) -> int:
     if args.setup_seats and (args.camera_seat_rois or args.no_display
                             or min(args.setup_seats) < 1 or len(set(args.setup_seats)) != len(args.setup_seats)):
         raise ValueError("--setup-seats needs a preview and distinct positive seat numbers.")
+    if publish_tracks and args.setup_seats:
+        from tracked_seats import validate_app_seats
+
+        validate_app_seats(args.setup_seats)
     if args.save_seat_rois and (not args.setup_seats or args.save_seat_rois.exists()):
         raise ValueError("--save-seat-rois requires --setup-seats and a new directory.")
     if shared_owners and not (args.stereo or dual_layout):
@@ -364,7 +375,8 @@ def run(args: argparse.Namespace) -> int:
             if args.camera_seat_rois:
                 view_rois = load_view_rois(args.camera_seat_rois, serials, float(config.get("seat_min_overlap", .05)))
             if not args.setup_seats:
-                shared_ownership = DualOwnership(serials, calibration=stereo, layouts=view_rois)
+                shared_ownership = DualOwnership(serials, calibration=stereo, layouts=view_rois,
+                                                 sample_gap_s=sample_gap_s, show_candidates=True)
         else:
             from person_tracking import TwoCameraPeople
 
@@ -440,15 +452,23 @@ def run(args: argparse.Namespace) -> int:
     smoothed_camera_fps: dict[str, float] = {}
     window_indices: dict[str, int] = {}
     publisher = None
+    tracking_publisher = None
     shared_previews = {}
     try:
-        if args.app_url:
+        if args.app_url and args.six_seats:
             from seat_app import GridPublisher, SeatApp
             app_seats = args.app_seats or config.get("six_seat_app_ids", [])
             publisher = GridPublisher(SeatApp(args.app_url), app_seats)
             print(f"SeatSense {args.app_url}: camera slots 1..6 -> {app_seats}", flush=True)
         elif args.six_seats:
             print("SeatSense app offline: preview only. To sync, set --app-url.", flush=True)
+        if publish_tracks:
+            from seat_app import SeatApp
+            from seat_fusion import MAX_SAMPLE_GAP
+            from tracked_seats import TrackedSeatPublisher
+
+            max_age = max(MAX_SAMPLE_GAP, sample_gap_s + .5)
+            tracking_app = SeatApp(args.app_url, max_observation_age=max_age)
         with input_source as video:
             mode = next((name for name in ("six_seats", "single_seat", "chair_only", "camera_only",
                                            "track_owners", "track_people")
@@ -474,8 +494,14 @@ def run(args: argparse.Namespace) -> int:
             if args.setup_seats:
                 view_rois = select_view_rois(packets, serials, args.setup_seats,
                                              float(config.get("seat_min_overlap", .05)), args.save_seat_rois)
-                shared_ownership = DualOwnership(serials, calibration=stereo, layouts=view_rois)
+                shared_ownership = DualOwnership(serials, calibration=stereo, layouts=view_rois,
+                                                 sample_gap_s=sample_gap_s, show_candidates=True)
                 print("ROI setup complete. Loading the detector and opening both tracking windows.", flush=True)
+            if publish_tracks:
+                tracking_publisher = TrackedSeatPublisher(tracking_app, view_rois, max_age=max_age,
+                                                          sample_gap_s=sample_gap_s)
+                print(f"SeatSense {args.app_url}: tracking app seats {list(tracking_publisher.seat_ids)}",
+                      flush=True)
             classes = config.get("target_classes")
             if args.chair_only:
                 classes = ["chair"]
@@ -496,8 +522,8 @@ def run(args: argparse.Namespace) -> int:
                     if args.confidence is not None
                     else 0.12 if args.track_owners else float(config.get("confidence", 0.35))
                 ),
-                image_size=args.image_size or int(config.get("image_size", 640)),
-                device=args.device or config.get("device", "cpu"),
+                image_size=args.image_size or (416 if slow_dual_tracking else int(config.get("image_size", 640))),
+                device=inference_device,
                 target_classes=classes,
                 tracker=str(Path(__file__).with_name("review_botsort.yaml")) if ownership else None,
             )
@@ -532,6 +558,8 @@ def run(args: argparse.Namespace) -> int:
                 refresh_views = ()
                 if shared_ownership is not None:
                     refresh_views = shared_ownership.update(packet.frame, result)
+                    if tracking_publisher is not None:
+                        tracking_publisher.update(packet.serial_number, captured, video.frame_size, result)
                 else:
                     if stereo:
                         from shared_ownership import add_common_positions
@@ -617,6 +645,8 @@ def run(args: argparse.Namespace) -> int:
     finally:
         if publisher is not None:
             publisher.close()
+        if tracking_publisher is not None:
+            tracking_publisher.close()
         if output_file is not None:
             output_file.close()
         cv2.destroyAllWindows()

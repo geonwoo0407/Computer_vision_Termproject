@@ -49,9 +49,10 @@ class Identity:
 
 
 class IdentityRegistry:
-    def __init__(self, prefix, *, person=False):
+    def __init__(self, prefix, *, person=False, sample_gap_s=0.):
         self.prefix = prefix
         self.person = person
+        self.sample_gap_s = max(.35, sample_gap_s)
         self.identities = {}
         self.aliases = {}
         self.redirects = {}
@@ -150,7 +151,7 @@ class IdentityRegistry:
 
     def update(self, items, now, frame, verified=(), anchored=None, *, retained=()):
         by_raw = {item["track_id"]: item for item in items if item.get("track_id") is not None}
-        self.pending = {raw: proof for raw, proof in self.pending.items() if now - proof[1] <= .35}
+        self.pending = {raw: proof for raw, proof in self.pending.items() if now - proof[1] <= self.sample_gap_s}
         used = set()
         anchors = dict(anchored or {})
         for previous, current in verified:
@@ -170,7 +171,7 @@ class IdentityRegistry:
             key = self.canonical(self.aliases.get(raw))
             state = self.identities.get(key)
             if (state is None or key in used or state.raw_id != raw
-                    or now - state.last > .35 or not compatible_kind(state.kind, item["class_name"])):
+                    or now - state.last > self.sample_gap_s or not compatible_kind(state.kind, item["class_name"])):
                 continue
             x1, y1, x2, y2 = item["bbox"]
             scale = max(state.size, hypot(x2 - x1, y2 - y1), 1.0)
