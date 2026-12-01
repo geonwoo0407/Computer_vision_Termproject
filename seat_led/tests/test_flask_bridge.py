@@ -105,6 +105,10 @@ class FlaskBridgeTests(IsolatedAsyncioTestCase):
         await detect(7, True)
         cursor = await history.wait("SEND_DRY_RUN seat=7 occupied=true reserved=false desired=ON", cursor)
         await self.action(client, "reserve", seat_id=7, expected=409)
+        await self.action(client, "reserve", seat_id=7, confirm_occupied=True)
+        cursor = await history.wait("SEND_DRY_RUN seat=7 occupied=true reserved=true desired=OFF", cursor)
+        await self.action(client, "return", seat_id=7)
+        cursor = await history.wait("SEND_DRY_RUN seat=7 occupied=true reserved=false desired=ON", cursor)
         await detect(7, False)
         cursor = await history.wait("SEND_DRY_RUN seat=7 occupied=false reserved=false desired=OFF", cursor)
         await self.action(client, "reserve", seat_id=7)
@@ -112,13 +116,20 @@ class FlaskBridgeTests(IsolatedAsyncioTestCase):
         await detect(7, True)
         cursor = await history.wait("STATE seat=7 occupied=true reserved=true desired=OFF", cursor)
         commands = history.sent()
-        self.assertEqual(len(commands), 4)
+        self.assertEqual(len(commands), 6)
         self.assertTrue(all("seat=7" in line for line in commands[2:]))
 
         await self.action(client, "return", seat_id=7)
         cursor = await history.wait("SEND_DRY_RUN seat=7 occupied=true reserved=false desired=ON", cursor)
         await detect(7, False, belongings=True)
         cursor = await history.wait("SEND_DRY_RUN seat=7 occupied=false reserved=false desired=OFF", cursor)
+        await self.action(client, "reserve", seat_id=7, expected=409)
+        await self.action(client, "reserve", seat_id=7, confirm_occupied=True)
+        cursor = await history.wait("STATE seat=7 occupied=false reserved=true desired=OFF", cursor)
+        seat = (await client.get("/api/seats")).json()["seats"][6]
+        self.assertTrue(seat["away"] and seat["belongings"])
+        await self.action(client, "return", seat_id=7)
+        cursor = await history.wait("STATE seat=7 occupied=false reserved=false desired=OFF", cursor)
 
         start = cursor
         await detect(7, True)

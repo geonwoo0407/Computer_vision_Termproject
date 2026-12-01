@@ -136,6 +136,8 @@ def validate_calibration(calibration, packets, corners, pose_id):
             z = float(np.median(valid)) if valid.size >= 5 else None
             observation = calibration.pixel_to_3d(p.serial_number, (u,v), z, p.received_monotonic)
             row.update({f"host_s_{j}": p.received_monotonic, f"depth_m_{j}": z,
+                        f"depth_offset_m_{j}": p.depth_offset_m,
+                        f"sensor_depth_m_{j}": z - p.depth_offset_m if z is not None else None,
                         f"depth_pixels_{j}": valid.size})
             positions.append(observation["position_common_m"])
             for axis, value in zip("xyz", observation["position_common_m"] or [None]*3):
@@ -192,6 +194,8 @@ def run(args):
     settings = config.get("checkerboard", {})
     checking = args.mode == "validate"
     calibration = load_calibration(args.file) if checking else None
+    if checking and calibration.metadata.get('method') == 'manual_rgbd_points':
+        raise ValueError("This is an RGB-D point calibration. Validate it with stereo_points.py validate.")
     if checking:
         pattern = tuple(calibration.metadata["inner_corners"])
         serials = calibration.serials
@@ -220,7 +224,8 @@ def run(args):
     status = "Hold board still, F: freeze both views"
     pose = 0
     with validation_report(args.csv if checking else None, records), MultiRealSenseSource(
-            list(serials), width=width, height=height, fps=fps) as cameras:
+            list(serials), width=width, height=height, fps=fps,
+            depth_offsets_m=config.get("realsense_depth_offsets_m")) as cameras:
         scales = {s.serial: s.depth_scale_m for s in cameras.sources}
         frame_rates = {s.serial: s.fps for s in cameras.sources}
         for packet in cameras.frames():

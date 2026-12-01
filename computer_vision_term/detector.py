@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import sys
 import time
 from typing import Any, Iterable
 
@@ -32,9 +33,13 @@ class VisionDetector:
         image_size: int = 640,
         device: str = "cpu",
         target_classes: Iterable[str] | None = None,
+        compiled_nms: bool = False,
     ) -> None:
         try:
             from ultralytics import YOLO
+            if compiled_nms:
+                # Ultralytics selects compiled NMS when torchvision is already loaded.
+                import torchvision
         except (ImportError, OSError) as exc:
             raise DetectorDependencyError(
                 "Ultralytics YOLO is not available. Install project dependencies "
@@ -47,9 +52,11 @@ class VisionDetector:
             raise ValueError("image_size must be positive")
 
         self.model = YOLO(model_path)
+        self.model_path = model_path
         self.confidence = confidence
         self.image_size = image_size
         self.device = device
+        self._reported_backend = False
 
         names = self.model.names
         self.class_names = dict(names) if isinstance(names, dict) else dict(enumerate(names))
@@ -92,6 +99,17 @@ class VisionDetector:
             verbose=False,
         )
         inference_ms = (time.perf_counter() - started) * 1000.0
+
+        if not self._reported_backend:
+            runtime = self.model.predictor.model
+            backend = getattr(runtime, "backend", runtime)
+            print(
+                f"YOLO backend={type(backend).__name__} device={runtime.device} "
+                f"input_fp16={runtime.fp16} model={self.model_path}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._reported_backend = True
 
         detections: list[dict[str, Any]] = []
         boxes = predictions[0].boxes

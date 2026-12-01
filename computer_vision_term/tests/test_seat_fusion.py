@@ -11,6 +11,17 @@ def seen(table="no_change", changes=(), person=False, known=False):
 
 
 class SingleViewTests(unittest.TestCase):
+    def test_30_fps_keeps_presence_and_empty_delays_in_seconds(self):
+        for observation, seconds in ((seen(person=True), 2), (seen(), 5)):
+            with self.subTest(seconds=seconds):
+                fusion = SeatFusion(["front"])
+                for index in range(seconds * 30):
+                    stamp = index / 30.0
+                    result = fusion.update("front", stamp, {7: observation}, stamp)
+                    self.assertEqual(result[7][0], "pending")
+                result = fusion.update("front", float(seconds), {7: observation}, float(seconds))
+                self.assertEqual(result[7][0], "stable")
+
     def test_occupied_belongings_only_and_empty_are_distinct(self):
         fusion = SeatFusion(["front"])
 

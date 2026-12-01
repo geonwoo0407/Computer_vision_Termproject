@@ -5,7 +5,7 @@ import unittest
 import cv2
 import numpy as np
 
-from camera import CameraIntrinsics, FramePacket
+from camera import CameraIntrinsics, FramePacket, depth_to_meters
 from stereo_board import detect_board, duplicate_pose, validate_calibration, write_report
 from stereo_geometry import (board_points, camera_matrix, fit_stereo,
                              load_calibration, validate_transform)
@@ -134,3 +134,24 @@ class StereoTests(unittest.TestCase):
             write_report(path, rows)
             self.assertEqual(len(path.read_text().splitlines()), len(rows)+1)
             self.assertTrue(path.with_suffix(".png").is_file())
+
+    def test_camera2_depth_offset_corrects_xyz_before_common_transform(self):
+        packets, corners = [], []
+        for j, (serial, (uv, xyz)) in enumerate(zip(self.serials, self.pose(12))):
+            offset = .107 if j == 1 else 0.
+            measured = np.zeros((480, 640), np.float32)
+            for pixel, point in zip(uv[1:, 0], xyz[1:]):
+                x, y = np.rint(pixel).astype(int)
+                measured[y-2:y+3, x-2:x+3] = point[2] - offset
+            packets.append(FramePacket(np.zeros((480, 640, 3), np.uint8), 3., serial, 1,
+                                       serial_number=serial, received_monotonic=3.,
+                                       depth_m=depth_to_meters(measured, 1., offset),
+                                       depth_offset_m=offset))
+            corners.append(uv)
+        rows = validate_calibration(self.fit, packets, corners, 1)
+        self.assertFalse(rows[0]['valid'])
+        self.assertTrue(all(r['error_m'] < 1e-5 for r in rows[1:]))
+        for row in rows[1:]:
+            self.assertEqual(row['depth_offset_m_1'], 0.)
+            self.assertEqual(row['depth_offset_m_2'], .107)
+            self.assertAlmostEqual(row['depth_m_2']-row['sensor_depth_m_2'], .107)

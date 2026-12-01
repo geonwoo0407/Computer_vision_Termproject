@@ -31,7 +31,9 @@ class DeskChangeDetector:
     def chromaticity(bgr):
         # Ratios are less sensitive to a neutral shadow than raw brightness.
         bgr = bgr.astype(np.float32)
-        return bgr / np.maximum(bgr.sum(axis=2, keepdims=True), 1.0)
+        # Explicit three-channel operations avoid slow row reductions on Jetson CPUs.
+        total = bgr[:, :, 0] + bgr[:, :, 1] + bgr[:, :, 2]
+        return bgr / np.maximum(total[:, :, None], 1.0)
 
     def regions(self, mask):
         kernel = np.ones((3, 3), np.uint8)
@@ -44,8 +46,12 @@ class DeskChangeDetector:
         if color.shape != self.color.shape or color.dtype != np.uint8:
             raise ValueError("Expected an 8-bit BGR frame matching the reference.")
         bgr = cv2.GaussianBlur(color, (3, 3), 0)
-        rgb_change = cv2.absdiff(self.color, bgr).max(axis=2) >= 25
-        color_change = np.abs(self.chromaticity(bgr) - self.chroma).max(axis=2) > 0.07
+        rgb_delta = cv2.absdiff(self.color, bgr)
+        rgb_change = np.maximum(np.maximum(rgb_delta[:, :, 0], rgb_delta[:, :, 1]),
+                                rgb_delta[:, :, 2]) >= 25
+        color_delta = np.abs(self.chromaticity(bgr) - self.chroma)
+        color_change = np.maximum(np.maximum(color_delta[:, :, 0], color_delta[:, :, 1]),
+                                  color_delta[:, :, 2]) > 0.07
         evidence = rgb_change & color_change
         self.streak = np.where(evidence, np.minimum(self.streak + 1, 3), 0).astype(np.uint8)
         boxes = self.regions(self.streak >= 3)

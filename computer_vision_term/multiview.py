@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import sys
+import textwrap
 import time
+import warnings
 from urllib.parse import urlsplit
 
 import cv2
@@ -22,6 +24,8 @@ from detector import DetectorDependencyError, VisionDetector
 from main import DEFAULT_CONFIG_PATH, load_config, show_camera_window
 from seat_fusion import MAX_SAMPLE_GAP, PATCH_CORNERS, SeatFusion, SeatView, observe_view
 from stereo_geometry import load_calibration
+from roi_projection import project_chair, project_table
+from stereo_points import collect_burst
 
 
 def select_table(window, frozen, seat):
@@ -50,6 +54,137 @@ def select_table(window, frozen, seat):
             raise KeyboardInterrupt
 
 
+def capture_projection_reference(serials, config, stereo, window):
+    latest = {}
+    options = dict(width=config['realsense_width'], height=config['realsense_height'],
+                   fps=config['realsense_fps'], include_depth=True,
+                   depth_offsets_m=config.get('realsense_depth_offsets_m'))
+    with MultiRealSenseSource(list(serials), **options) as cameras:
+        checked = set()
+        stream = cameras.frames()
+        for packet in stream:
+            if packet.serial_number not in checked:
+                stereo.check_profile(packet.serial_number, packet.intrinsics, cameras.fps)
+                checked.add(packet.serial_number)
+            latest[packet.serial_number] = packet
+            if len(latest) != 2:
+                continue
+            preview = np.hstack([latest[s].frame for s in serials]).copy()
+            cv2.putText(preview, 'Clear BOTH desk/chair views. Keep cameras fixed. F: capture   Q: quit',
+                        (8, 24), cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 255, 255), 2)
+            cv2.imshow(window, preview)
+            key = cv2.waitKey(1) & 255
+            if key in (27, ord('q')):
+                raise KeyboardInterrupt
+            if key == ord('f'):
+                pairs = collect_burst(stream, serials, samples=REFERENCE_SAMPLES)
+                break
+        else:
+            raise InputSourceError('Cameras stopped before reference capture.')
+    references, depths = [], []
+    for side in (0, 1):
+        references.append(np.median([pair[side].frame for pair in pairs], axis=0).astype(np.uint8))
+        stack = np.stack([pair[side].depth_m for pair in pairs])
+        valid = np.isfinite(stack) & (stack > 0)
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', message='All-NaN slice encountered', category=RuntimeWarning)
+            depth = np.nanmedian(np.where(valid, stack, np.nan), axis=0)
+        depth[(valid.sum(axis=0) < (len(pairs)+1)//2) | ~np.isfinite(depth)] = 0
+        depths.append(depth)
+    return references, depths, {p.serial_number: p.depth_offset_m for p in pairs[0]}
+
+
+def review_projected_seat(window, references, seat, specs, error=None):
+    images = []
+    for side, (reference, spec) in enumerate(zip(references, specs)):
+        image = reference.copy()
+        if spec is not None:
+            cv2.polylines(image, [np.rint(spec['table']).astype(np.int32)], True, (0, 255, 255), 2)
+            x, y, w, h = spec['chair']
+            cv2.rectangle(image, (x, y), (x+w-1, y+h-1), (255, 180, 0), 2)
+        status = 'selected' if side == 0 else ('projection FAILED' if error else 'AUTO projected')
+        cv2.putText(image, f"Camera {side+1}, seat {seat}: " + status,
+                    (8, 24), cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 255, 255), 2)
+        images.append(image)
+    preview = np.hstack(images)
+    messages = (textwrap.wrap('Projection failed: '+error, width=100) if error else
+                ['Check table AND estimated chair region. Enter: accept'])
+    top = preview.shape[0]-24*(len(messages)+1)-8
+    cv2.rectangle(preview, (0, top), (preview.shape[1]-1, preview.shape[0]-1), (0, 0, 0), -1)
+    for index, message in enumerate(messages):
+        cv2.putText(preview, message, (8, top+22+24*index),
+                    cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 255, 255), 2)
+    cv2.putText(preview, 'R: reselect in camera 1   F: recapture ALL seats   Q: quit',
+                (8, preview.shape[0]-12), cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 255, 255), 2)
+    cv2.imshow(window, preview)
+    while True:
+        key = cv2.waitKey(0) & 255
+        if key in (27, ord('q')):
+            raise KeyboardInterrupt
+        if key in (10, 13) and error is None:
+            return 'accept'
+        if key in (ord('r'), ord('f')):
+            return 'retry' if key == ord('r') else 'recapture'
+
+
+def calibrate_projected(args, config, stereo):
+    window = 'SeatSense automatic ROI setup'
+    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+    source, target = args.serials
+    while True:
+        references, depths, offsets = capture_projection_reference(args.serials, config, stereo, window)
+        views = [dict(serial=s, seats={}) for s in args.serials]
+        recapture = False
+        for seat in args.seats:
+            while True:
+                table = select_table(window, references[0], seat)
+                guide = references[0].copy()
+                cv2.polylines(guide, [np.int32(table)], True, (0, 255, 255), 2)
+                cv2.putText(guide, f'Seat {seat}: drag chair / seated-person region in CAMERA 1; Enter',
+                            (8, 24), cv2.FONT_HERSHEY_SIMPLEX, .48, (0, 255, 255), 2)
+                chair = list(map(int, cv2.selectROI(window, guide, fromCenter=False, showCrosshair=True)))
+                if not all(chair[2:]):
+                    raise KeyboardInterrupt
+                original = dict(table=table, chair=chair)
+                projected, error = None, None
+                try:
+                    SeatView(references[0], table, chair)
+                    mapped_table, table_info = project_table(stereo, source, target, table, depths[0])
+                    mapped_chair, chair_info = project_chair(stereo, source, target, chair, depths[0])
+                    SeatView(references[1], mapped_table, mapped_chair)
+                    projected = dict(table=mapped_table, chair=mapped_chair,
+                                     projection=dict(table=table_info, chair=chair_info))
+                    print(f'Seat {seat}: table plane RMSE {1000*table_info["plane_rmse_m"]:.1f} mm '
+                          f'(plane fit only); camera 2 chair region is an estimate. Review both regions.', flush=True)
+                except ValueError as exc:
+                    error = str(exc)
+                    print(f'Seat {seat}: {error}', flush=True)
+                action = review_projected_seat(window, references, seat, [original, projected], error)
+                if action == 'recapture':
+                    recapture = True
+                    break
+                if action == 'accept':
+                    views[0]['seats'][str(seat)] = original
+                    views[1]['seats'][str(seat)] = projected
+                    break
+            if recapture:
+                break
+        if not recapture:
+            break
+    metadata = dict(method='rgbd_table_plane_auto_projection', source_serial=source, target_serial=target,
+                    stereo_file=str(args.stereo.resolve()), T_cam1_from_cam2=stereo.cam1_from_cam2.tolist(),
+                    depth_offsets_m=offsets, stereo_metadata=stereo.metadata,
+                    rgb_intrinsics={s: asdict(stereo.get_camera_intrinsics(s)) for s in args.serials},
+                    chair_region_is_estimate=True)
+    args.file.parent.mkdir(parents=True, exist_ok=True)
+    with args.file.open('xb') as output:
+        np.savez_compressed(output, views=json.dumps(views), projection_metadata=json.dumps(metadata),
+                            reference_0=references[0], reference_1=references[1],
+                            setup_depth_0=depths[0], setup_depth_1=depths[1])
+    cv2.destroyWindow(window)
+    print(f'Saved automatic ROI for {args.seats} to {args.file}', flush=True)
+
+
 def calibrate(args):
     if args.file.exists():
         raise ValueError("Calibration file already exists. Choose a new filename.")
@@ -63,6 +198,11 @@ def calibrate(args):
     if stereo and set(stereo.serials) != set(args.serials):
         raise ValueError("The stereo calibration belongs to a different camera pair.")
     config = load_config(args.config)
+    if getattr(args, 'auto_project', False):
+        if stereo is None or len(args.serials) != 2:
+            raise ValueError('--auto-project requires two cameras and --stereo.')
+        calibrate_projected(args, config, stereo)
+        return
     width, height, fps = (config["realsense_"+k] for k in ("width","height","fps"))
     views, images = [], {}
     for index, serial in enumerate(args.serials):
@@ -141,6 +281,9 @@ def read_views(path):
     return views
 
 
+EMPTY_REFRESH_SECONDS = 5.0
+
+
 class SeatApp:
     def __init__(self, url):
         address = urlsplit(url)
@@ -160,14 +303,24 @@ class SeatApp:
         token = base64.b64encode(f"admin:{password}".encode()).decode()
         self.headers = {"Content-Type": "application/json", "Authorization": "Basic " + token}
         self.delivered = {}
+        self.delivered_at = {}
         self.retry_at = 0.0
 
-    def send(self, seat, state, captured):
+    def send(self, seat, state, captured, absence_started=None):
         now = time.monotonic()
-        if self.delivered.get(seat) == state or now < self.retry_at or now-captured > MAX_SAMPLE_GAP:
+        if now < self.retry_at or not 0 <= now-captured <= MAX_SAMPLE_GAP:
+            return
+        unchanged = self.delivered.get(seat) == state
+        deadline_due = absence_started is not None and any(
+            self.delivered_at.get(seat, -float('inf')) < absence_started + seconds <= now
+            for seconds in (5, 10, 17, 20))
+        if unchanged and not deadline_due and (state[0] or
+                          now - self.delivered_at[seat] < EMPTY_REFRESH_SECONDS):
             return
         payload = dict(action="detect", source="camera", seat_id=seat,
                        occupied=state[0], belongings=state[1])
+        if absence_started is not None and not state[0]:
+            payload['absence_seconds'] = min(86400, max(0, now - absence_started))
         try:
             with closing(self.connection(self.host, self.port, timeout=2)) as client:
                 client.request("POST", "/api/action", json.dumps(payload), self.headers)
@@ -188,17 +341,19 @@ class SeatApp:
             print(f"Camera update pending ({exc}); retrying fresh observations.", file=sys.stderr)
             return
         self.delivered[seat] = state
-        print(f"SeatSense updated seat {seat}", flush=True)
+        self.delivered_at[seat] = now
+        if not unchanged:
+            print(f"SeatSense updated seat {seat}", flush=True)
 
 
-def report(results, last, app, captured):
+def report(results, last, app, captured, absence_since=None):
     for seat, (status, state) in sorted(results.items()):
         if last.get(seat) != (status, state):
             fields = "" if state is None else f" person={state[0]} belongings={state[1]}"
             print(f"seat {seat}: {status}{fields}", flush=True)
             last[seat] = (status, state)
         if app and status == "stable":
-            app.send(seat, state, captured)
+            app.send(seat, state, captured, (absence_since or {}).get(seat))
 
 
 def record_observation(log, serial, stamp, observations, results):
@@ -219,8 +374,14 @@ def live(args, app, log):
     config = load_config(args.config)
     detector = VisionDetector(model_path=config["model"], confidence=config["confidence"],
                               image_size=config["image_size"], device=config["device"],
-                              target_classes=config["target_classes"])
+                              target_classes=config["target_classes"],
+                              compiled_nms=config.get("compiled_nms", False))
     windows, last = {}, {}
+    previous_frames, camera_fps = {}, {}
+    processed = 0
+    measured = 0
+    measured_start = None
+    predict_ms = 0.0
     stream_options = dict(width=config["realsense_width"], height=config["realsense_height"],
                           fps=config["realsense_fps"], include_depth=False)
     if single_camera:
@@ -236,24 +397,48 @@ def live(args, app, log):
             observations = observe_view(packet.frame, seats, detected["detections"])
             results = fusion.update(serial, captured, observations, time.monotonic())
             record_observation(log, serial, captured, observations, results)
-            report(results, last, app, captured)
+            report(results, last, app, captured, fusion.absence_since)
+            now = time.perf_counter()
+            if serial in previous_frames:
+                instant_fps = 1.0 / max(now - previous_frames[serial], 1e-9)
+                camera_fps[serial] = 0.9 * camera_fps.get(serial, instant_fps) + 0.1 * instant_fps
+            previous_frames[serial] = now
             if not args.no_display:
-                preview = detector.draw_detections(packet.frame, detected)
-                for seat, view in seats.items():
-                    polygon = view.corners.astype(np.int32)
-                    cv2.polylines(preview, [polygon], True, (0, 210, 240), 2)
-                    x, y, w, h = view.chair_region
-                    cv2.rectangle(preview, (x, y), (x+w, y+h), (200, 160, 30), 1)
-                    label = f"{seat} {observations[seat].table}"
-                    if single_camera:
-                        status, state = results.get(seat, ("waiting", None))
-                        person = "" if state is None else (" person" if state[0] else " no person")
-                        label = f"Seat {seat}:{person} ({status})"
-                    cv2.putText(preview, label, tuple(polygon[0]),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 210, 240), 2)
+                preview = detector.draw_detections(packet.frame, detected, camera_fps.get(serial, 0.0))
+                # Both views still contribute observations; only the first shows seat overlays.
+                if serial == serials[0]:
+                    for seat, view in seats.items():
+                        polygon = view.corners.astype(np.int32)
+                        cv2.polylines(preview, [polygon], True, (0, 210, 240), 2)
+                        x, y, w, h = view.chair_region
+                        cv2.rectangle(preview, (x, y), (x+w, y+h), (200, 160, 30), 1)
+                        label = f"{seat} {observations[seat].table}"
+                        if single_camera:
+                            status, state = results.get(seat, ("waiting", None))
+                            person = "" if state is None else (" person" if state[0] else " no person")
+                            label = f"Seat {seat}:{person} ({status})"
+                        cv2.putText(preview, label, tuple(polygon[0]),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 210, 240), 2)
                 show_camera_window(title, packet.camera_id, preview, windows)
                 if cv2.waitKey(1) & 255 in (27, ord("q")):
                     break
+            processed += 1
+            # Exclude model startup and the first camera frames from throughput statistics.
+            if processed == 10:
+                measured_start = time.perf_counter()
+            elif processed > 10:
+                measured += 1
+                predict_ms += detected["processing_time_ms"]
+                if args.profile and measured % 100 == 0:
+                    elapsed = time.perf_counter() - measured_start
+                    print(f"Pipeline: {measured / elapsed:.2f} FPS | "
+                          f"YOLO mean: {predict_ms / measured:.2f} ms", flush=True)
+            if args.max_frames is not None and processed >= args.max_frames:
+                break
+        if args.profile and measured:
+            elapsed = time.perf_counter() - measured_start
+            print(f"Pipeline final: {measured / elapsed:.2f} FPS | "
+                  f"YOLO mean: {predict_ms / measured:.2f} ms | frames={measured}", flush=True)
 
 
 def demo(args, app, log):
@@ -287,7 +472,7 @@ def demo(args, app, log):
                 observations = observe_view(frame, {args.seat: views[i]}, detections)
                 results = fusion.update(serial, stamp, observations, stamp)
                 record_observation(log, serial, stamp, observations, results)
-                report(results, last, app, stamp)
+                report(results, last, app, stamp, fusion.absence_since)
             step += 1
             if app:
                 time.sleep(0.25)
@@ -302,6 +487,13 @@ def seat_number(text):
     return value
 
 
+def positive_int(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("Expected a positive integer.")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -310,11 +502,15 @@ def main():
     setup.add_argument("--serials", nargs="+", required=True, help="One or two RealSense serials")
     setup.add_argument("--seats", nargs="+", type=seat_number, required=True)
     setup.add_argument("--stereo", type=Path, help="Check selected A/B/C/D points against saved epipolar geometry")
+    setup.add_argument("--auto-project", action="store_true",
+                       help="Select ROIs only in the first camera; project table and estimate chair ROI in the second")
     setup.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     capture = modes.add_parser("live", help="Start the calibrated RGB pipeline")
     capture.add_argument("file", type=Path)
     capture.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     capture.add_argument("--no-display", action="store_true")
+    capture.add_argument("--max-frames", type=positive_int, help="Stop after this many frames")
+    capture.add_argument("--profile", action="store_true", help="Report pipeline FPS after 10 startup frames")
     simulation = modes.add_parser("demo", help="Run a synthetic two-view sequence without hardware")
     simulation.add_argument("--seat", type=seat_number, default=1)
     for command in (capture, simulation):

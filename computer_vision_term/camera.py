@@ -58,6 +58,19 @@ class FramePacket:
         compare=False,
     )
     received_monotonic: float | None = None
+    depth_offset_m: float = 0.0
+
+
+def depth_to_meters(raw_depth, scale_m, offset_m=0.0):
+    """Apply a software Z offset before XYZ calculation; keep missing depth missing."""
+    if not np.isfinite(offset_m):
+        raise ValueError("Depth offset must be finite.")
+    depth = raw_depth.astype(np.float32) * scale_m
+    if offset_m:
+        valid = np.isfinite(depth) & (depth > 0)
+        depth[valid] += offset_m
+        depth[valid & (depth <= 0)] = 0
+    return depth
 
 
 def list_realsense_devices() -> list[RealSenseDeviceInfo]:
@@ -209,6 +222,7 @@ class RealSenseSource:
         fps: int = 30,
         *,
         include_depth: bool = True,
+        depth_offsets_m: dict[str, float] | None = None,
     ) -> None:
         self.serial = serial
         self.camera_id = camera_id
@@ -216,6 +230,11 @@ class RealSenseSource:
         self.height = height
         self.requested_fps = fps
         self.include_depth = include_depth
+        self._depth_offsets_m = dict(depth_offsets_m or {})
+        if any(not isinstance(s, str) or not np.isfinite(v)
+               for s, v in self._depth_offsets_m.items()):
+            raise ValueError("Depth offsets require serial strings and finite values in metres.")
+        self.depth_offset_m = 0.0
         self._pipeline = None
         self._align = None
         self._depth_scale = 0.001
@@ -226,6 +245,8 @@ class RealSenseSource:
         self.timeouts = 0
 
     def open(self) -> "RealSenseSource":
+        if self._pipeline is not None:
+            raise InputSourceError("RealSense source is already open.")
         try:
             import pyrealsense2 as rs
         except (ImportError, OSError) as exc:
@@ -261,33 +282,44 @@ class RealSenseSource:
                 f"{self.width}x{self.height}@{self.requested_fps} FPS: {exc}"
             ) from exc
 
-        device = profile.get_device()
-        self.serial = device.get_info(rs.camera_info.serial_number)
-        self.camera_id = self.camera_id or f"realsense_{self.serial}"
-        if self.include_depth:
-            self._depth_scale = device.first_depth_sensor().get_depth_scale()
-        try:
-            self.usb_type = device.get_info(rs.camera_info.usb_type_descriptor)
-        except RuntimeError:
-            self.usb_type = "unknown"
-        if self.usb_type.startswith("2"):
-            warnings.warn(
-                f"RealSense {self.serial} is connected through USB {self.usb_type}; "
-                "Frames may time out at the requested settings.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-
-        color_profile = profile.get_stream(rs.stream.color).as_video_stream_profile()
-        self.width = color_profile.width()
-        self.height = color_profile.height()
-        self.requested_fps = color_profile.fps()
-        self.frames_received = 0
-        self.missing_color_frames = 0
-        self.missing_depth_frames = 0
-        self.timeouts = 0
         self._pipeline = pipeline
-        self._align = rs.align(rs.stream.color) if self.include_depth else None
+        try:
+            device = profile.get_device()
+            self.serial = device.get_info(rs.camera_info.serial_number)
+            self.camera_id = self.camera_id or f"realsense_{self.serial}"
+            self.depth_offset_m = float(self._depth_offsets_m.get(self.serial, 0.0)) if self.include_depth else 0.0
+            if self.include_depth:
+                self._depth_scale = device.first_depth_sensor().get_depth_scale()
+                if self.depth_offset_m:
+                    print(f"RealSense {self.serial}: software depth offset {self.depth_offset_m:+.3f} m "
+                          "(before XYZ; invalid depth unchanged)", flush=True)
+            try:
+                self.usb_type = device.get_info(rs.camera_info.usb_type_descriptor)
+            except RuntimeError:
+                self.usb_type = "unknown"
+            if self.usb_type.startswith("2"):
+                warnings.warn(
+                    f"RealSense {self.serial} is connected through USB {self.usb_type}; "
+                    "Frames may time out at the requested settings.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+
+            color_profile = profile.get_stream(rs.stream.color).as_video_stream_profile()
+            self.width = color_profile.width()
+            self.height = color_profile.height()
+            self.requested_fps = color_profile.fps()
+            self.frames_received = 0
+            self.missing_color_frames = 0
+            self.missing_depth_frames = 0
+            self.timeouts = 0
+            self._align = rs.align(rs.stream.color) if self.include_depth else None
+        except BaseException:
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                warnings.warn(f"RealSense cleanup after open failure: {cleanup_error}")
+            raise
         return self
 
     @property
@@ -336,7 +368,7 @@ class RealSenseSource:
             depth_timestamp_ms = None
             if depth_frame:
                 raw_depth = np.asanyarray(depth_frame.get_data())
-                depth_m = raw_depth.astype(np.float32) * self._depth_scale
+                depth_m = depth_to_meters(raw_depth, self._depth_scale, self.depth_offset_m)
                 depth_timestamp_ms = float(depth_frame.get_timestamp())
             rs_intrinsics = color_frame.profile.as_video_stream_profile().intrinsics
             intrinsics = CameraIntrinsics(
@@ -363,22 +395,31 @@ class RealSenseSource:
                 timestamp_domain=str(color_frame.get_frame_timestamp_domain()),
                 native_intrinsics=rs_intrinsics,
                 received_monotonic=received_monotonic,
+                depth_offset_m=self.depth_offset_m,
             )
             frame_index += 1
 
     def close(self) -> None:
-        if self._pipeline is not None:
+        pipeline, self._pipeline = self._pipeline, None
+        self._align = None
+        if pipeline is not None:
             try:
-                self._pipeline.stop()
-            finally:
-                self._pipeline = None
-                self._align = None
+                pipeline.stop()
+            except RuntimeError as error:
+                # The SDK may have already stopped a failed/disconnected pipeline.
+                if "stop() cannot be called before start()" not in str(error):
+                    raise
 
     def __enter__(self) -> "RealSenseSource":
         return self.open()
 
-    def __exit__(self, *_: object) -> None:
-        self.close()
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        try:
+            self.close()
+        except Exception as cleanup_error:
+            if exc_type is None:
+                raise
+            warnings.warn(f"RealSense cleanup failed while handling {exc_type.__name__}: {cleanup_error}")
 
 
 class MultiRealSenseSource:
@@ -393,6 +434,7 @@ class MultiRealSenseSource:
         fps: int = 30,
         *,
         include_depth: bool = True,
+        depth_offsets_m: dict[str, float] | None = None,
     ) -> None:
         if len(serials) < 2:
             raise ValueError("MultiRealSenseSource requires at least two serials")
@@ -407,7 +449,8 @@ class MultiRealSenseSource:
             raise ValueError("camera_ids must be unique")
 
         self.sources = [
-            RealSenseSource(serial, camera_id, width, height, fps, include_depth=include_depth)
+            RealSenseSource(serial, camera_id, width, height, fps, include_depth=include_depth,
+                            depth_offsets_m=depth_offsets_m)
             for serial, camera_id in zip(serials, camera_ids)
         ]
         self.width = width
@@ -435,9 +478,12 @@ class MultiRealSenseSource:
             for source in self.sources:
                 source.open()
                 opened.append(source)
-        except Exception:
+        except BaseException:
             for source in reversed(opened):
-                source.close()
+                try:
+                    source.close()
+                except Exception as cleanup_error:
+                    warnings.warn(f"RealSense cleanup after multi-camera open failure: {cleanup_error}")
             raise
 
         first = self.sources[0]
@@ -510,15 +556,25 @@ class MultiRealSenseSource:
 
     def close(self) -> None:
         self._stop_event.set()
+        errors = []
         for source in self.sources:
-            source.close()
-        for thread in self._threads:
+            try:
+                source.close()
+            except Exception as error:
+                errors.append(error)
+        threads, self._threads = self._threads, []
+        for thread in threads:
             thread.join(timeout=2.0)
-        self._threads = []
+        if errors:
+            raise InputSourceError(f"Could not stop {len(errors)} RealSense pipeline(s): {errors[0]}") from errors[0]
 
     def __enter__(self) -> "MultiRealSenseSource":
         return self.open()
 
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        try:
+            self.close()
+        except Exception as cleanup_error:
+            if exc_type is None:
+                raise
+            warnings.warn(f"Multi-camera cleanup failed while handling {exc_type.__name__}: {cleanup_error}")

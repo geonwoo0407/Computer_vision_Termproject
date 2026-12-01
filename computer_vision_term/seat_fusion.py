@@ -127,6 +127,8 @@ class SeatFusion:
         self.frames = {}
         self.last_seen = {}
         self.streaks = {}
+        self.absence_since = {}
+        self.absence_last = {}
 
     def update(self, serial, captured, views, now):
         if serial not in self.serials:
@@ -138,7 +140,7 @@ class SeatFusion:
         self.last_seen[serial] = captured
         if len(self.serials) == 1:
             states = {seat: single_view_state(view) for seat, view in views.items()}
-            return self._stabilize(captured, states)
+            return self._stabilize(captured, states, {seat: view.person for seat, view in views.items()})
 
         self.frames[serial] = (captured, views)
         if len(self.frames) < 2:
@@ -152,11 +154,23 @@ class SeatFusion:
         stamp = max(first[0], second[0])
         states = {seat: combine(first[1][seat], second[1][seat])
                   for seat in first[1].keys() & second[1].keys()}
-        return self._stabilize(stamp, states)
+        people = {}
+        for seat in states:
+            pair = (first[1][seat].person, second[1][seat].person)
+            people[seat] = True if True in pair else False if pair == (False, False) else None
+        return self._stabilize(stamp, states, people)
 
-    def _stabilize(self, stamp, states):
+    def _stabilize(self, stamp, states, people=None):
         result = {}
         for seat, state in states.items():
+            person = people[seat] if people is not None else (state[0] if state is not None else None)
+            if person is not False:
+                self.absence_since.pop(seat, None)
+                self.absence_last.pop(seat, None)
+            else:
+                if seat not in self.absence_since or stamp-self.absence_last[seat] > MAX_SAMPLE_GAP:
+                    self.absence_since[seat] = stamp
+                self.absence_last[seat] = stamp
             if state is None:
                 self.streaks.pop(seat, None)
                 result[seat] = ("uncertain", None)

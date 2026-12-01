@@ -1,0 +1,29 @@
+[
+  {
+    "file": "validation.csv",
+    "valid_points": 312,
+    "total_points": 360,
+    "mean_mm": 110.62901480182722,
+    "rmse_mm": 112.25268373107033,
+    "max_mm": 160.9839284429582,
+    "depth_offset_m_2": "0"
+  },
+  {
+    "file": "validation_offset_043826.csv",
+    "valid_points": 584,
+    "total_points": 600,
+    "mean_mm": 29.940299840361785,
+    "rmse_mm": 31.70673681051294,
+    "max_mm": 60.48413460453741,
+    "depth_offset_m_2": "0.107"
+  },
+  {
+    "file": "validation_retry_041819.csv",
+    "valid_points": 624,
+    "total_points": 720,
+    "mean_mm": 146.14358482817633,
+    "rmse_mm": 205.63973881597389,
+    "max_mm": 803.028970067182,
+    "depth_offset_m_2": "0"
+  }
+]

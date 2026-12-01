@@ -325,6 +325,7 @@ def run(args: argparse.Namespace) -> int:
                 height=height,
                 fps=fps,
                 include_depth=not args.chair_only,
+                depth_offsets_m=config.get("realsense_depth_offsets_m"),
             )
             input_label = f"RealSense serials={','.join(serials)}"
         else:
@@ -335,6 +336,7 @@ def run(args: argparse.Namespace) -> int:
                 height=height,
                 fps=fps,
                 include_depth=not args.chair_only,
+                depth_offsets_m=config.get("realsense_depth_offsets_m"),
             )
             input_label = f"RealSense serial={serial or 'auto'}"
     else:
@@ -390,6 +392,7 @@ def run(args: argparse.Namespace) -> int:
                 image_size=args.image_size or int(config.get("image_size", 640)),
                 device=args.device or config.get("device", "cpu"),
                 target_classes=["chair"] if args.chair_only else config.get("target_classes"),
+                compiled_nms=config.get("compiled_nms", False),
             )
             if isinstance(video, MultiRealSenseSource):
                 video.reset_drop_counts()
@@ -417,6 +420,7 @@ def run(args: argparse.Namespace) -> int:
                         local = obj["position_3d_m"]
                         obj["position_common_m"] = (stereo.transform_to_common_frame(packet.serial_number, local).tolist()
                                                     if local is not None and np.isfinite(local).all() else None)
+                result["depth_offset_m"] = packet.depth_offset_m
                 if seat_rois is not None:
                     result["seat_rois_calibrated"] = seat_rois.calibrated
                     result["seat_observations"] = seat_rois.add_candidates(

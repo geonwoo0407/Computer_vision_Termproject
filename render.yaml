@@ -12,5 +12,7 @@ services:
         generateValue: true
       - key: SEAT_ADMIN_PASSWORD
         sync: false
+      - key: SEAT_PUBLIC_URL
+        value: "https://hello-flask-seat.onrender.com"
       - key: SESSION_COOKIE_SECURE
         value: "true"

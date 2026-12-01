@@ -45,6 +45,30 @@ class SeatTests(unittest.TestCase):
         self.action('reserve');self.assertEqual(409,self.action('reserve').status_code)
         self.assertEqual(400,self.action('detect',source='demo',occupied='false',belongings=True).status_code)
         self.assertEqual(404,self.c.post('/api/action',json={'action':'reserve','seat_id':289}).status_code)
+    def test_occupied_reservation_requires_confirmation_and_preserves_detection(self):
+        self.detect(True, True)
+        for fields in ({}, {'confirm_occupied': 'true'}):
+            response = self.action('reserve', **fields)
+            self.assertEqual(409, response.status_code)
+            self.assertIn('누군가 사용 중', response.json['error'])
+        self.assertFalse(self.seat()['reserved'])
+
+        result = self.action('reserve', confirm_occupied=True)
+        self.assertEqual(200, result.status_code)
+        self.assertEqual(1, result.json['my_reservation']['seat_id'])
+        self.assertTrue(result.json['seats'][0]['mine'])
+        self.assertTrue(all(self.seat()[key] for key in ('reserved', 'occupied', 'belongings')))
+        self.assertFalse(self.seat()['warning'])
+
+        other = self.app.test_client()
+        register(other, '00240002')
+        self.assertEqual(409, other.post('/api/action', json={
+            'action':'reserve', 'seat_id':1, 'confirm_occupied':True,
+        }).status_code)
+        self.assertEqual(200, self.action('return').status_code)
+        self.detect(False, True)
+        self.assertEqual(200, self.action('reserve', confirm_occupied=True).status_code)
+
     def test_modes(self):
         self.action('mode',mode='camera');self.assertEqual(409,self.detect(True,True).status_code)
         self.assertEqual(200,self.action('detect',source='camera',occupied=True,belongings=False).status_code)

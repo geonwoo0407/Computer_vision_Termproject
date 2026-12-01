@@ -115,12 +115,51 @@ function tick() {
     node.textContent = elapsed(Number(node.dataset.since));
 }
 function adminSeatState(seat) {
+  if (seat.return_pending) return seat.return_reason === 'empty' ? 'exit-return-pending' : 'away-return-pending';
+  if (seat.cleanup_pending) return 'cleanup-pending';
+  if (seat.occupied) return seat.reserved ? 'in-use' : 'unreserved-use';
+  if (seat.away) return seat.reserved ? 'away' : 'unreserved-away';
+  const belongingsState = belongingsDisplayState(seat);
+  if (belongingsState) return belongingsState;
   if (adminLabels.has(seat.admin_status)) return seat.admin_status;
   return seat.color === 'empty' ? 'available' : 'in-use';
 }
+function unreservedInUse(seat) {
+  return !seat.reserved && (seat.occupied || seat.belongings || seat.away);
+}
+function belongingsDisplayState(seat) {
+  if (seat.return_pending || seat.cleanup_pending || seat.away || seat.reserved || seat.occupied || !seat.belongings) return null;
+  if (seat.belongings_owner_elsewhere) return 'belongings';
+  if (seat.belongings_pending_until != null &&
+      Date.now() + offset < seat.belongings_pending_until * 1000) return 'checking';
+  return null;
+}
+function studentSeatAvailable(seat) {
+  return !seat.return_pending && !seat.cleanup_pending && !seat.reserved && !seat.occupied &&
+    (seat.color === 'empty' || (seat.belongings && (!seat.away || seat.belongings_owner_elsewhere)));
+}
+let seatRefreshTimer;
+function scheduleSeatRefresh() {
+  clearTimeout(seatRefreshTimer);
+  if (role !== 'student' && role !== 'admin') return;
+  const now = Date.now() + offset;
+  const deadlines = state.seats.filter(s => belongingsDisplayState(s) === 'checking')
+    .map(s => s.belongings_pending_until * 1000);
+  if (role === 'student' && state.departure_warning) {
+    const w = state.departure_warning;
+    for (const deadline of [w.warning_at, w.return_at, w.valid_until == null ? null : w.valid_until + 0.001])
+      if (deadline != null && deadline * 1000 > now) deadlines.push(deadline * 1000);
+  }
+  // Camera observations may be deduplicated; refresh timed notices without a new SSE event.
+  if (deadlines.length) {
+    seatRefreshTimer = setTimeout(() => draw(), Math.max(1, Math.min(...deadlines) - now));
+  }
+}
 function seatLabel(seat) {
   if (role === 'admin') return adminLabels.get(adminSeatState(seat));
-  if (role === 'student') return seat.color === 'empty' ? '예약 가능' : '이용 중';
+  if (role === 'student') {
+    return studentSeatAvailable(seat) ? '이용 가능' : '이용 중';
+  }
   return seat.status;
 }
 function drawMap() {
@@ -132,7 +171,8 @@ function drawMap() {
       desk.className = 'desk';
       desk.dataset.adminState = adminSeatState(s);
     } else {
-      desk.className = 'desk ' + (role === 'student' && s.color !== 'empty' ? 'reserved' : s.color);
+      const color = role === 'student' ? (studentSeatAvailable(s) ? 'empty' : 'reserved') : s.color;
+      desk.className = 'desk ' + color;
     }
     desk.setAttribute('aria-pressed', String(selected === s.id));
     desk.replaceChildren(element('strong', String(s.id).padStart(2,'0')),
@@ -164,11 +204,23 @@ function drawDetail() {
     if (number?.trim()) action(name, {student_number:number.trim()});
   }
   if(role==='admin') {
+    if (s.return_pending) {
+      panel.append(element('p', s.return_reason === 'empty'
+        ? '퇴실 반납 대기입니다. 좌석이 비어 있는지 확인한 뒤 반납을 눌러 주세요.'
+        : '소지품을 정리하는 동안 반납 대기를 유지합니다. 정리가 끝나면 반납을 눌러 주세요. 학생에게 즉시 이용 가능으로 표시됩니다.', 'cleanup-notice'));
+      control(actions, '반납', () => action('force_return'));
+      control(actions, '반납 요청 취소', () => action('cancel_cleanup'));
+    }
+    if (s.cleanup_pending) {
+      panel.append(element('p', '소지품 정리 후 반납을 눌러 주세요. 학생에게 즉시 이용 가능으로 표시됩니다.', 'cleanup-notice'));
+      control(actions, '반납', () => action('force_return'));
+      control(actions, '정리 요청 취소', () => action('cancel_cleanup'));
+    }
     if(s.reserved) {
       panel.append(element('small','예약자 · '+(s.owner_name || '미확인')));
-      control(actions,'예약자 지정',()=>owner('assign_owner'));
-      control(actions,'예약 권한 해제',()=>action('revoke'));
-    } else control(actions,'예약 권한 부여',()=>owner('grant'));
+      control(actions,'예약자 지정',()=>owner('assign_owner'),s.cleanup_pending || s.return_pending);
+      if (!s.return_pending) control(actions,'예약 권한 해제',()=>action('revoke'));
+    } else if (!s.return_pending && !s.cleanup_pending) control(actions,'예약 권한 부여',()=>owner('grant'));
   }
   if(role==='demo') {
     for(const [label,occupied,belongings] of [
@@ -196,8 +248,16 @@ function seatCounts() {
     ['미예약 경고', state.seats.filter(s => s.warning).length],
   ];
 }
+function drawCleanupNotice() {
+  const seats = state.seats.filter(s => s.return_pending || s.cleanup_pending).map(s => s.id);
+  const notice = $('cleanup-notice');
+  notice.hidden = !seats.length;
+  notice.textContent = seats.length ? seats.join('번, ') + '번 좌석: 관리자 반납 또는 소지품 정리가 필요합니다. 해당 좌석을 선택해 확인하세요.' : '';
+}
 function draw() {
+  scheduleSeatRefresh();
   if (role === 'student') { drawStudent(); return; }
+  if (role === 'admin') drawCleanupNotice();
   $('mode').textContent = state.mode==='demo'?'시연 모드':'카메라 API 모드';
   $('summary').replaceChildren(...seatCounts().map(([label, count, key]) => {
     const box = element('div', '');
