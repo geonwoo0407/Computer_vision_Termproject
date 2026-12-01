@@ -67,7 +67,7 @@ class SeatTests(unittest.TestCase):
         }).status_code)
         self.assertEqual(200, self.action('return').status_code)
         self.detect(False, True)
-        self.assertEqual(409, self.action('reserve', confirm_occupied=True).status_code)
+        self.assertEqual(200, self.action('reserve', confirm_occupied=True).status_code)
 
     def test_modes(self):
         self.action('mode',mode='camera');self.assertEqual(409,self.detect(True,True).status_code)

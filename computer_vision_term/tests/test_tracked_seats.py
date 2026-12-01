@@ -26,6 +26,13 @@ BAG = {"class_name": "backpack", "bbox": [94, 85, 120, 108], "center": [107, 96]
 
 
 class TrackedSeatTests(unittest.TestCase):
+    def test_person_needs_confirmed_identity_for_the_current_seat(self):
+        regions = layout()
+        for fields in ({'seat_id': None}, {'seat_id': '8'}, {'seat_identity_pending': True}):
+            result = {'detections': [dict(PERSON, **fields)]}
+            self.assertEqual(observe_tracks(regions, SIZE, result)[7], (None, False))
+        self.assertEqual(observe_tracks(regions, SIZE, {'detections': [PERSON]})[7], (True, False))
+
     def test_belongings_follow_location_and_stale_assignment_is_not_occupied(self):
         regions = layout()
         result = {"detections": [PERSON, BAG]}
@@ -52,7 +59,10 @@ class TrackedSeatTests(unittest.TestCase):
             for stamp in (10., 11.5, 13.):
                 sample("front", stamp, [PERSON])
                 sample("rear", stamp + .02, [])
-            self.assertEqual(send.call_args.args[0], {7: ((True, False), 13.02)})
+            sent = send.call_args.args[0]
+            self.assertEqual(set(sent), {7})
+            self.assertEqual(sent[7][:3], ((True, False), 13.02, None))
+            self.assertEqual(sent[7][3]['occupant_owner_id'], publisher.owner_namespace + ':P001')
             for stamp in (14.5, 16., 17.5, 19., 20.5):
                 sample("front", stamp, [covered])
                 states = sample("rear", stamp + .02, [])
@@ -66,4 +76,6 @@ class TrackedSeatTests(unittest.TestCase):
                 sample("front", stamp, [])
                 states = sample("rear", stamp + .02, [])
             self.assertEqual(states[7]["status"], "stable")
-            self.assertEqual(send.call_args.args[0][7], ((False, False), 34.02))
+            self.assertEqual(send.call_args.args[0][7][:3], ((False, False), 34.02, 28.02))
+            self.assertEqual(send.call_args.args[0][7][3],
+                             {'occupant_owner_id': None, 'belongings_owner_id': None})

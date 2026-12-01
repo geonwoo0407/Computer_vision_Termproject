@@ -127,6 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable the OpenCV preview window",
     )
     parser.add_argument(
+        "--show-raw", action="store_true",
+        help="Also show clean RGB windows below the analysis windows (no extra inference)",
+    )
+    parser.add_argument(
         "--max-frames",
         type=int,
         help="Stop after this many frames (useful for a smoke test)",
@@ -158,15 +162,22 @@ def show_camera_window(
     camera_id: str,
     frame: np.ndarray,
     window_indices: dict[str, int],
+    *,
+    row: int | None = None,
 ) -> None:
     """Show one persistent, side-by-side window per camera."""
     window_name = f"{title_prefix} - {camera_id} - press q to quit"
     if camera_id not in window_indices:
         window_index = len(window_indices)
         window_indices[camera_id] = window_index
-        cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
-        height, width = frame.shape[:2]
-        cv2.moveWindow(window_name, 30 + window_index * (width + 30), 60)
+        if row is None:
+            cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
+            height, width = frame.shape[:2]
+            cv2.moveWindow(window_name, 30 + window_index * (width + 30), 60)
+        else:
+            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL)
+            cv2.resizeWindow(window_name, 600, 450)
+            cv2.moveWindow(window_name, 30 + window_index * 630, 50 + row * 500)
     cv2.imshow(window_name, frame)
 
 
@@ -478,6 +489,7 @@ def run(args: argparse.Namespace) -> int:
     previous_camera_times: dict[str, float] = {}
     smoothed_camera_fps: dict[str, float] = {}
     window_indices: dict[str, int] = {}
+    raw_window_indices: dict[str, int] = {}
     publisher = None
     tracking_publisher = None
     shared_previews = {}
@@ -645,7 +657,11 @@ def run(args: argparse.Namespace) -> int:
                     if seat is not None:
                         preview = draw_seats(preview, result[seat_key])
                     new_window = packet.camera_id not in window_indices
-                    show_camera_window("SeatSense Vision", packet.camera_id, preview, window_indices)
+                    show_camera_window("SeatSense Vision", packet.camera_id, preview, window_indices,
+                                       row=0 if args.show_raw else None)
+                    if args.show_raw:
+                        show_camera_window("SeatSense Raw", packet.camera_id, packet.frame,
+                                           raw_window_indices, row=1)
                     if shared_ownership is not None:
                         shared_previews[packet.serial_number] = packet.frame, result, camera_fps
                         for serial_to_redraw in refresh_views:
@@ -655,13 +671,18 @@ def run(args: argparse.Namespace) -> int:
                             if seat_rois is not None:
                                 previous_preview = seat_rois.draw(previous_preview)
                             show_camera_window("SeatSense Vision", previous_result["camera_id"],
-                                               previous_preview, window_indices)
+                                               previous_preview, window_indices,
+                                               row=0 if args.show_raw else None)
                     window = f"SeatSense Vision - {packet.camera_id} - press q to quit"
                     if (seat_ids or view_rois) and new_window:
                         cv2.setMouseCallback(window, return_on_click, (frame_rois, video.frame_size))
                     if cv2.waitKey(1) & 0xFF in (27, ord("q"), ord("Q")):
                         break
                     if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+                        break
+                    if args.show_raw and cv2.getWindowProperty(
+                        f"SeatSense Raw - {packet.camera_id} - press q to quit", cv2.WND_PROP_VISIBLE
+                    ) < 1:
                         break
 
                 if args.max_frames is not None and processed_frames >= args.max_frames:

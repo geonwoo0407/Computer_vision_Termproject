@@ -1,7 +1,14 @@
 {% extends 'base.html' %}{% block role %}admin{% endblock %}{% block title %}열람실 운영 현황{% endblock %}{% block intro %}좌석별 이용 상태와 예약 권한을 관리하세요.{% endblock %}
+{% block account %}<div id="cleanup-notice" class="cleanup-notice" role="status" hidden></div>{% endblock %}
 {% block legend %}
   <span data-admin-state="available">예약 가능</span>
   <span data-admin-state="in-use">이용 중</span>
-  <span data-admin-state="unreserved-use">미예약 이용중</span>
-  <span data-admin-state="return-pending">반납 대기 중</span>
+  <span data-admin-state="unreserved-use">미예약 이용 중</span>
+  <span data-admin-state="away">자리비움</span>
+  <span data-admin-state="unreserved-away">미예약 자리비움</span>
+  <span data-admin-state="away-return-pending">자리비움 · 반납 대기</span>
+  <span data-admin-state="exit-return-pending">퇴실 · 반납 대기</span>
+  <span data-admin-state="cleanup-pending">소지품 정리 중</span>
+  <span data-admin-state="checking">확인 중</span>
+  <span data-admin-state="belongings">소지품 있음</span>
 {% endblock %}

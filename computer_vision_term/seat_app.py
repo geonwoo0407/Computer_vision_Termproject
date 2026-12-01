@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 from seat_fusion import MAX_SAMPLE_GAP
 
+EMPTY_REFRESH_SECONDS = 5.0
+DEPARTURE_BOUNDARIES = (5.0, 10.0, 17.0, 20.0)
 
 class SeatApp:
     def __init__(self, url, *, max_observation_age=MAX_SAMPLE_GAP):
@@ -36,14 +38,30 @@ class SeatApp:
         token = base64.b64encode(f"admin:{password}".encode()).decode()
         self.headers = {"Content-Type": "application/json", "Authorization": "Basic " + token}
         self.delivered = {}
+        self.delivered_at = {}
+        self.delivered_owners = {}
+        self.delivered_absence = {}
         self.retry_at = 0.0
 
-    def send(self, seat, state, captured):
+    def send(self, seat, state, captured, absence_started=None, owner_ids=None):
         now = time.monotonic()
-        if self.delivered.get(seat) == state or now < self.retry_at or not 0 <= now-captured <= self.max_observation_age:
+        if now < self.retry_at or not 0 <= now-captured <= self.max_observation_age:
+            return
+        elapsed = max(0., captured - absence_started) if absence_started is not None and not state[0] else 0.
+        unchanged = self.delivered.get(seat) == state and self.delivered_owners.get(seat) == owner_ids
+        previous_elapsed = self.delivered_absence.get(seat, 0.)
+        deadline_due = any(previous_elapsed < seconds <= elapsed for seconds in DEPARTURE_BOUNDARIES)
+        restarted = elapsed < previous_elapsed
+        if unchanged and not deadline_due and not restarted and (
+                state[0] or now - self.delivered_at[seat] < EMPTY_REFRESH_SECONDS):
             return
         payload = dict(action="detect", source="camera", seat_id=seat,
                        occupied=state[0], belongings=state[1])
+        if absence_started is not None and not state[0]:
+            payload['absence_seconds'] = min(86400., elapsed)
+        if owner_ids is not None:
+            payload['occupant_owner_id'] = owner_ids.get('occupant_owner_id') if state[0] else None
+            payload['belongings_owner_id'] = owner_ids.get('belongings_owner_id') if state[1] else None
         try:
             with closing(self.connection(self.host, self.port, timeout=2)) as client:
                 client.request("POST", "/api/action", json.dumps(payload), self.headers)
@@ -64,7 +82,11 @@ class SeatApp:
             print(f"Camera update pending ({exc}); retrying fresh observations.", file=sys.stderr)
             return
         self.delivered[seat] = state
-        print(f"SeatSense updated seat {seat}", flush=True)
+        self.delivered_at[seat] = now
+        self.delivered_owners[seat] = dict(owner_ids) if owner_ids is not None else None
+        self.delivered_absence[seat] = elapsed
+        if not unchanged:
+            print(f"SeatSense updated seat {seat}", flush=True)
 
 
 class SeatPublisher:

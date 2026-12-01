@@ -58,11 +58,19 @@ function updateStudentDialog() {
     title = '배정좌석확인';
     detail = roomName + ' / ' + seat.id + '번 좌석';
     statusText = seatLabel(seat);
-    if (seat.mine) {
+    if (seat.return_pending || seat.cleanup_pending) {
+      prompt = seat.return_pending ? '관리자 반납 대기 중인 좌석입니다. 처리 후 이용할 수 있습니다.' : '관리자가 소지품을 정리할 좌석입니다. 정리 후 이용할 수 있습니다.';
+      label = '확인'; dismiss = ''; confirmAction = closeStudentDialog;
+    } else if (seat.mine) {
       prompt = '내가 배정받은 좌석입니다.';
       label = '좌석배정표'; confirmAction = () => { closeStudentDialog(); location.hash = 'ticket'; };
-    } else if (unreservedOccupied(seat)) {
-      prompt = '지금 이 좌석은 누군가 사용 중입니다.';
+    } else if (unreservedInUse(seat)) {
+      const ownerSeats = seat.belongings_owner_seat_ids || [];
+      prompt = !seat.occupied && seat.belongings && seat.belongings_owner_elsewhere ? (ownerSeats.length
+          ? ownerSeats.join('번, ') + '번 좌석 이용자의 소지품이 놓여 있습니다.'
+          : '다른 좌석 이용자의 소지품이 놓여 있습니다.')
+        : !seat.occupied && seat.belongings ? '이 좌석에 소지품이 놓여 있습니다.'
+        : '지금 이 좌석은 누군가 사용 중입니다.';
       if (!state.viewer_name) {
         label = '로그인'; confirmAction = () => location.assign('/login#seat-' + seat.id);
       } else if (mine) {
@@ -107,15 +115,30 @@ function updateStudentDialog() {
   go.textContent = label; go.disabled = pending || !confirmAction || (needsServer && !connected);
   go.onclick = confirmAction;
 }
+function drawDepartureWarning() {
+  const warning = state.departure_warning;
+  const now = (Date.now() + offset) / 1000;
+  const active = warning && state.my_reservation && state.viewer_name &&
+    warning.reservation_id === state.my_reservation.id && now >= warning.warning_at &&
+    (warning.valid_until == null || now <= warning.valid_until);
+  const notice = $('departure-warning');
+  notice.hidden = !active;
+  notice.textContent = !active ? '' : now >= warning.return_at
+    ? '반납 대기 전환을 확인 중입니다. 좌석배정표를 확인해 주세요.'
+    : warning.seat_id + '번 좌석으로 돌아오거나 앱에서 반납해 주세요. 이탈 후 ' + warning.limit_seconds + '초가 지나면 관리자 반납 대기로 전환됩니다.';
+}
 function drawStudent() {
+  drawDepartureWarning();
   const signedIn = Boolean(state.viewer_name || state.is_staff);
   $('identity').textContent = state.viewer_name ? state.viewer_name + '님' : '';
   $('identity').hidden = !state.viewer_name;
   $('staff-home').hidden = !state.is_staff;
   $('nav-login').hidden = signedIn;
   $('logout').hidden = !signedIn;
+  $('enable-push').hidden = !state.viewer_name;
+  if (state.viewer_name && window.syncSeatPush) window.syncSeatPush(state.viewer_id);
   if (studentPage === 'rooms') {
-    const count = state.seats.filter(s => s.color === 'empty').length;
+    const count = state.seats.filter(studentSeatAvailable).length;
     $('available-count').textContent = count;
     $('availability-ring').style.setProperty('--available', count / state.seats.length * 100 + '%');
     const favorites = state.favorites.map(id => {

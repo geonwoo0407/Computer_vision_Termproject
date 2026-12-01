@@ -120,16 +120,20 @@ def single_view_state(observation):
 class SeatFusion:
     """Stabilize fresh single views or pairs of views."""
 
-    def __init__(self, serials, *, combine_views=combine, max_age=MAX_SAMPLE_GAP, max_gap=MAX_SAMPLE_GAP):
+    def __init__(self, serials, *, combine_views=combine, max_age=MAX_SAMPLE_GAP, max_gap=MAX_SAMPLE_GAP,
+                 person_present=lambda view: view.person):
         if len(serials) not in (1, 2) or len(set(serials)) != len(serials):
             raise ValueError("Select one or two distinct camera serials.")
         self.serials = tuple(serials)
         self.combine_views = combine_views
         self.max_age = max_age
         self.max_gap = max_gap
+        self.person_present = person_present
         self.frames = {}
         self.last_seen = {}
         self.streaks = {}
+        self.absence_since = {}
+        self.absence_last = {}
 
     def update(self, serial, captured, views, now):
         if serial not in self.serials:
@@ -141,7 +145,7 @@ class SeatFusion:
         self.last_seen[serial] = captured
         if len(self.serials) == 1:
             states = {seat: single_view_state(view) for seat, view in views.items()}
-            return self._stabilize(captured, states)
+            return self._stabilize(captured, states, {seat: self.person_present(view) for seat, view in views.items()})
 
         self.frames[serial] = (captured, views)
         if len(self.frames) < 2:
@@ -155,11 +159,23 @@ class SeatFusion:
         stamp = max(first[0], second[0])
         states = {seat: self.combine_views(first[1][seat], second[1][seat])
                   for seat in first[1].keys() & second[1].keys()}
-        return self._stabilize(stamp, states)
+        people = {}
+        for seat in states:
+            pair = tuple(self.person_present(view[1][seat]) for view in (first, second))
+            people[seat] = True if True in pair else False if pair == (False, False) else None
+        return self._stabilize(stamp, states, people)
 
-    def _stabilize(self, stamp, states):
+    def _stabilize(self, stamp, states, people=None):
         result = {}
         for seat, state in states.items():
+            person = people[seat] if people is not None else (state[0] if state is not None else None)
+            if person is not False:
+                self.absence_since.pop(seat, None)
+                self.absence_last.pop(seat, None)
+            else:
+                if seat not in self.absence_since or stamp - self.absence_last[seat] > self.max_gap:
+                    self.absence_since[seat] = stamp
+                self.absence_last[seat] = stamp
             if state is None:
                 self.streaks.pop(seat, None)
                 result[seat] = ("uncertain", None)

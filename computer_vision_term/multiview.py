@@ -144,14 +144,14 @@ def read_views(path):
     return views
 
 
-def report(results, last, app, captured):
+def report(results, last, app, captured, absence_since=None):
     for seat, (status, state) in sorted(results.items()):
         if last.get(seat) != (status, state):
             fields = "" if state is None else f" person={state[0]} belongings={state[1]}"
             print(f"seat {seat}: {status}{fields}", flush=True)
             last[seat] = (status, state)
         if app and status == "stable":
-            app.send(seat, state, captured)
+            app.send(seat, state, captured, (absence_since or {}).get(seat))
 
 
 def record_observation(log, serial, stamp, observations, results, *, detector_frame=None):
@@ -195,7 +195,7 @@ def live(args, app, log):
             observations = observe_view(packet.frame, seats, detected["detections"])
             results = fusion.update(serial, captured, observations, time.monotonic())
             record_observation(log, serial, captured, observations, results, detector_frame=detected)
-            report(results, last, app, captured)
+            report(results, last, app, captured, fusion.absence_since)
             now = time.perf_counter()
             if serial in previous_frames:
                 instant_fps = 1.0 / max(now-previous_frames[serial], 1e-9)
@@ -267,7 +267,7 @@ def demo(args, app, log):
                 observations = observe_view(frame, {args.seat: views[i]}, detections)
                 results = fusion.update(serial, stamp, observations, stamp)
                 record_observation(log, serial, stamp, observations, results)
-                report(results, last, app, stamp)
+                report(results, last, app, stamp, fusion.absence_since)
             step += 1
             if app:
                 time.sleep(0.25)

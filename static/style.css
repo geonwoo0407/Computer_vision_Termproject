@@ -27,13 +27,18 @@
   position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center;
   min-width:0; gap:.15em; padding:.2em .12em; font-size:inherit; line-height:1.15; border:1px solid;
 }
+.cleanup-label {color:#7444a7}
+.cleanup-notice {padding:14px; margin-block:12px; background:#f3ecfc; color:#56317b; border:1px solid #d8c2ee; border-radius:8px}
+.desk.cleanup {--rail:#7444a7; background:#f3ecfc; border-color:#d8c2ee; color:#56317b}
 .desk.empty {border-color:#bed8f5}
 .desk.reserved {border-color:#f1c9ce}
 .desk.unreserved {border-color:#efd4ae}
 [data-admin-state="available"] {--rail:#3077b3; --seat-fill:#edf5ff; --seat-edge:#bed8f5}
 [data-admin-state="in-use"] {--rail:#b23e53; --seat-fill:#ffedf0; --seat-edge:#edc0c9}
 [data-admin-state="unreserved-use"] {--rail:#a75308; --seat-fill:#fff1de; --seat-edge:#edcb98}
-[data-admin-state="return-pending"] {--rail:#7444a7; --seat-fill:#f3ecfc; --seat-edge:#d8c2ee}
+[data-admin-state="away-return-pending"], [data-admin-state="exit-return-pending"], [data-admin-state="cleanup-pending"] {--rail:#7444a7; --seat-fill:#f3ecfc; --seat-edge:#d8c2ee}
+[data-admin-state="away"], [data-admin-state="unreserved-away"] {--rail:#b98022; --seat-fill:#fff5df; --seat-edge:#e6ca93}
+[data-admin-state="checking"], [data-admin-state="belongings"] {--rail:#667585; --seat-fill:#edf0f3; --seat-edge:#667585}
 .desk[data-admin-state] {background:var(--seat-fill); border-color:var(--seat-edge)}
 .legend [data-admin-state]::before, #detail h2 [data-admin-state]::before {
   content:''; display:inline-block; width:.8em; height:.8em; border-radius:50%;

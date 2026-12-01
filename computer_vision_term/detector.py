@@ -224,13 +224,17 @@ class VisionDetector:
                 if owner_label is None:
                     owner_label = "checking" if detection.get("seat_identity_pending") else "?"
                 label = f"{class_name}  Track:{track_label}  Owner:{owner_label}"
-                if identity is not None:
+                if identity is not None and "current_seat_id" not in detection:
                     label += f"  Seat:{detection['seat_id']}"
             else:
                 label = f"{class_name} {confidence:.2f}"
                 if track_id is not None:
                     label += (f" Local:{abs(track_id)}" if "track_candidates" in result
                               else f" ID {track_id}")
+            if class_name == "person" and "current_seat_id" in detection:
+                label += f"  ROI:{detection['current_seat_id'] or '?'}"
+                if detection.get("seat_id") is not None:
+                    label += f"  Linked:{detection['seat_id']}"
             if "owner_id" in detection:
                 cv2.rectangle(output, (x1, y1), (x2, y2), (24, 24, 24), 5)
             cv2.rectangle(output, (x1, y1), (x2, y2), color, 2)

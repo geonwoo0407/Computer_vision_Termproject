@@ -519,6 +519,14 @@ class DualOwnership:
     def update(self, frame, result):
         if self.calibration is not None:
             add_common_positions(self.calibration, result)
+        view = self.owners.views[result["serial_number"]]
+        if view.rois is not None:
+            for item in result["detections"]:
+                if item["class_name"] == "person":
+                    left, top, right, bottom = item["bbox"]
+                    anchor = ((left + right) / 2, top + .62 * (bottom - top))
+                    # Current image location is separate from the retained owner-seat link.
+                    item["current_seat_id"] = view.rois.seat_at(anchor, (frame.shape[1], frame.shape[0]))
         self.people.update(frame, result)
         candidates = result["detections"]
         self.owners.update(frame, result)

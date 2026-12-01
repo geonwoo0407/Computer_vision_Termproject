@@ -2,6 +2,7 @@
 
 from collections import Counter
 import time
+from uuid import uuid4
 
 import cv2
 
@@ -45,7 +46,9 @@ def observe_tracks(layout, frame_size, result):
     belongings, possible_items = item_seats(confirmed), item_seats(candidates)
     views = {}
     for seat, occupants in people.items():
-        if len(occupants) == 1 and membership[id(occupants[0])] == 1:
+        if (len(occupants) == 1 and membership[id(occupants[0])] == 1
+                and occupants[0].get('seat_id') == seat
+                and not occupants[0].get('seat_identity_pending')):
             occupied = True
         elif occupants or possible[seat] or seat in occluded:
             occupied = None
@@ -62,19 +65,38 @@ def combine_track_views(left, right):
     return None if None in values else values
 
 
+def observe_owner_ids(layout, frame_size, result):
+    """Only confirmed detections contribute owner IDs; retain ambiguity as None."""
+    people = layout.people_in_rois(result['detections'], frame_size)
+    votes = {int(seat): {'occupant_owner_id': {p.get('owner_id') for p in occupants},
+                         'belongings_owner_id': set()} for seat, occupants in people.items()}
+    for item in result['detections']:
+        if item['class_name'] in ('person', 'chair'):
+            continue
+        seat = layout.desk_at(item['center'], frame_size) or layout.seat_at(item['center'], frame_size)
+        if seat is not None:
+            votes[int(seat)]['belongings_owner_id'].add(item.get('owner_id'))
+    return votes
+
+
 class TrackedSeatPublisher(SeatPublisher):
     def __init__(self, app, layouts, *, max_age, sample_gap_s):
         expected = [tuple(seat["seat_id"] for seat in layout.seats) for layout in layouts.values()]
         if len(expected) != 2 or set(expected[0]) != set(expected[1]):
             raise ValueError("Register the same app seat numbers in both camera views.")
         self.fusion = SeatFusion(layouts, combine_views=combine_track_views, max_age=max_age,
-                                 max_gap=max(MAX_SAMPLE_GAP, sample_gap_s))
+                                 max_gap=max(MAX_SAMPLE_GAP, sample_gap_s), person_present=lambda view: view[0])
         self.layouts = layouts
+        self.owner_namespace = uuid4().hex
+        self.owner_views = {}
         super().__init__(app, validate_app_seats(expected[0]))
 
     def update(self, serial, captured, frame_size, result):
         views = observe_tracks(self.layouts[serial], frame_size, result)
+        previous_capture = self.fusion.last_seen.get(serial, float('-inf'))
         states = self.fusion.update(serial, captured, views, time.monotonic())
+        if captured > previous_capture and self.fusion.last_seen.get(serial) == captured:
+            self.owner_views[serial] = observe_owner_ids(self.layouts[serial], frame_size, result)
         result["app_seat_observations"] = {
             seat: dict(occupied=state[0], belongings=state[1]) for seat, state in views.items()
         }
@@ -83,4 +105,15 @@ class TrackedSeatPublisher(SeatPublisher):
             for seat, (status, state) in states.items()
         }
         if states:
-            self.submit({seat: (state, captured) for seat, (status, state) in states.items() if status == "stable"})
+            latest = {}
+            for seat, (status, state) in states.items():
+                if status != 'stable':
+                    continue
+                owners = {}
+                for field in ('occupant_owner_id', 'belongings_owner_id'):
+                    votes = set().union(*(self.owner_views[s][seat][field] for s in self.layouts))
+                    owner = next(iter(votes)) if len(votes) == 1 else None
+                    owners[field] = f'{self.owner_namespace}:{owner}' if owner is not None else None
+                latest[seat] = (state, captured, self.fusion.absence_since.get(seat), owners)
+            result['app_owner_observations'] = {seat: row[3] for seat, row in latest.items()}
+            self.submit(latest)

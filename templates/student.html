@@ -6,6 +6,7 @@
 <script defer src="/static/app.js"></script>
 {% endblock %}
 {% block body %}
+<div id="departure-warning" class="departure-warning" role="alert" hidden></div>
 <div class="student-title">
   <a id="back" href="#home" aria-label="홈으로">⌂</a>
   <h1 id="page-title" tabindex="-1">열람실 좌석배정</h1>
@@ -15,18 +16,20 @@
   <p class="info-line"><b aria-hidden="true">i</b> 열람실 좌석배정 시스템입니다.</p>
   <a class="menu-button primary" href="#rooms">좌석배정</a>
   <a class="menu-button ticket-link" href="#ticket">좌석배정표</a>
+  <button type="button" class="menu-button" id="enable-push">휴대폰 복귀 알림 켜기</button>
+  <p id="push-message" role="status"></p>
 </section>
 <section id="rooms" class="screen" hidden>
   <div class="room-tab">열람실</div>
   <div class="room-list"><a href="#map" class="room-choice">
     <strong>2F 일반열람실2</strong>
     <span id="availability-ring"><span><b id="available-count">…</b><small>/ {{ seat_count }}석</small></span></span>
-    <span class="room-caption">예약 가능 좌석</span>
+    <span class="room-caption">이용 가능 좌석</span>
   </a></div>
   <h2 class="favorites-heading">나의 선호좌석</h2><div id="favorite-list" class="info-line">조회 중…</div>
 </section>
 <section id="map" class="screen" hidden>
-  <div class="map-legend"><span class="blue">● 예약 가능</span><span class="red">● 이용 중</span><span class="orange">● 미예약 이용 중</span></div>
+  <div class="map-legend"><span class="blue">● 이용 가능</span><span class="red">● 이용 중</span></div>
   {% include 'map.html' %}
 </section>
 <section id="ticket" class="screen" hidden>
