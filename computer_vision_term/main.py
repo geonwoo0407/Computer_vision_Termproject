@@ -553,6 +553,7 @@ def run(args: argparse.Namespace) -> int:
                 device=inference_device,
                 target_classes=classes,
                 tracker=str(Path(__file__).with_name("review_botsort.yaml")) if ownership else None,
+                compiled_nms=config.get("compiled_nms", False),
             )
             if isinstance(video, MultiRealSenseSource):
                 video.reset_drop_counts()

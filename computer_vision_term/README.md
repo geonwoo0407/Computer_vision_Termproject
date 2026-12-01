@@ -96,6 +96,46 @@ RealSense를 쓰려면 `python -m pip install 'pyrealsense2>=2.54'`를 실행하
 `python computer_vision_term/main.py --list-cameras`로 시리얼을 확인한 뒤 아래 RGB-D 진단 명령에 넣습니다.
 Jetson GPU로 실행하려면 [NVIDIA Jetson용 PyTorch 설치 안내](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/)에 따라 JetPack에 맞는 CUDA 지원 환경을 준비합니다.
 
+## Jetson 프레임 개선 실행
+
+PC의 기존 `config.json`과 추적/owner/앱 기능은 유지합니다. Jetson에서는 별도의
+`config.jetson.json`으로 CUDA 장치 0, TensorRT engine, torchvision의 compiled NMS를
+선택합니다. 카메라별 Depth 보정이나 자동 ROI 실험 설정은 이 파일에 넣지 않습니다.
+기본 설정으로 실행하는 PC에는 Jetson 전용 패키지를 설치하지 않습니다.
+
+현재 Jetson에 `.venv-jetson`과 `computer_vision_term/output/jetson/yolo11n.engine`이 있다면:
+
+```bash
+./computer_vision_term/run_jetson.sh main --serial 948522070995
+./computer_vision_term/run_jetson.sh multiview live /absolute/path/to/seats.npz --profile
+```
+
+첫 추론 시 터미널의 `YOLO backend=... device=...`로 실제 실행 장치를 확인합니다.
+`--profile`의 Pipeline FPS는 두 카메라가 있으면 처리한 프레임의 합계이며, 화면에는
+각 카메라별 처리 FPS가 표시됩니다. `--max-frames 120`으로 제한 실행할 수 있습니다.
+원격 main의 기존 추적 옵션과 로그, 두 카메라 ROI 표시 동작은 그대로 유지합니다.
+
+새 Jetson 환경은 JetPack 6/CUDA 12.6/Python 3.10에 맞는 별도 가상환경에서 준비합니다.
+`requirements.jetson.txt`는 해당 환경용 ARM64 패키지 목록이며 PC용 목록이 아닙니다.
+TensorRT engine은 Git에 포함되지 않으므로 대상 Jetson에서 생성해야 합니다.
+
+```bash
+python3 -m venv --system-site-packages .venv-jetson
+.venv-jetson/bin/python -m pip install -r computer_vision_term/requirements.jetson.txt
+./computer_vision_term/run_jetson.sh export --weights yolo11n.pt --output-dir output/jetson
+```
+
+저장 영상 또는 ROI NPZ로 카메라 없이 추론 성능을 비교할 수 있습니다:
+
+```bash
+./computer_vision_term/run_jetson.sh benchmark /absolute/path/to/seats.npz \
+  --frames 100 --warmup 10 --output /absolute/path/to/new_benchmark.json
+```
+
+책상 영상 비교의 3채널 합/최댓값 연산도 동등한 명시적 채널 연산으로 바꾸었습니다.
+판정 임계값과 추적 동작은 변경하지 않습니다. 실제 FPS는 장비·영상·표시·추적 사용에
+따라 달라지므로 이 변경만으로 30 FPS를 보장하지 않습니다.
+
 ## 실행
 
 `main.py`의 검출·카메라 테스트와 `multiview.py live/demo`는 실행할 때마다 `output/logs/`에 새 JSONL 파일을 만들고 터미널에 경로를 표시합니다. 좌석 모드는 빈자리 기준 촬영 후부터 처리한 프레임을 기록합니다. YOLO 로그에는 카메라 ID와 시리얼, 프레임 번호·시각, 모델과 임계값, 검출 클래스·신뢰도·박스가 들어갑니다. 여섯 자리 모드에서는 `seat_grid`에 자리별 판단도 남습니다. `--jsonl 경로`를 지정하면 해당 경로를 사용하고, 같은 이름이 이미 있으면 같은 폴더에 고유한 이름으로 새 파일을 만듭니다.

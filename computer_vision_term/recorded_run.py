@@ -365,7 +365,7 @@ def track(args):
                                   confidence=float(config.get("tracking_confidence", .1)),
                                   image_size=int(config.get("image_size", 640)),
                                   device=config.get("device", "cpu"), target_classes=config.get("target_classes"),
-                                  tracker="botsort.yaml")
+                                  tracker="botsort.yaml", compiled_nms=config.get("compiled_nms", False))
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("x", encoding="utf-8", buffering=1) as output:
             for packet in video.frames():
@@ -418,7 +418,8 @@ def review(args):
         detector = VisionDetector(model_path=args.model or config.get("model", "yolo11n.pt"),
                                   confidence=0.12, image_size=int(config.get("image_size", 640)),
                                   device=args.device or config.get("device", "cpu"),
-                                  target_classes=classes, tracker=str(tracker))
+                                  target_classes=classes, tracker=str(tracker),
+                                  compiled_nms=config.get("compiled_nms", False))
         writer = cv2.VideoWriter(str(temporary), cv2.VideoWriter_fourcc(*"mp4v"),
                                  video.fps, video.frame_size)
         if not writer.isOpened():

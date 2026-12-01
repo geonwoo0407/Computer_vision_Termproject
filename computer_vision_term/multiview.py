@@ -174,8 +174,12 @@ def live(args, app, log):
     config = load_config(args.config)
     detector = VisionDetector(model_path=config["model"], confidence=config["confidence"],
                               image_size=config["image_size"], device=config["device"],
-                              target_classes=config["target_classes"])
+                              target_classes=config["target_classes"],
+                              compiled_nms=config.get("compiled_nms", False))
     windows, last = {}, {}
+    previous_frames, camera_fps = {}, {}
+    processed, measured, predict_ms = 0, 0, 0.0
+    measured_start = None
     stream_options = dict(width=config["realsense_width"], height=config["realsense_height"],
                           fps=config["realsense_fps"], include_depth=False)
     if single_camera:
@@ -192,8 +196,13 @@ def live(args, app, log):
             results = fusion.update(serial, captured, observations, time.monotonic())
             record_observation(log, serial, captured, observations, results, detector_frame=detected)
             report(results, last, app, captured)
+            now = time.perf_counter()
+            if serial in previous_frames:
+                instant_fps = 1.0 / max(now-previous_frames[serial], 1e-9)
+                camera_fps[serial] = .9*camera_fps.get(serial, instant_fps) + .1*instant_fps
+            previous_frames[serial] = now
             if not args.no_display:
-                preview = detector.draw_detections(packet.frame, detected)
+                preview = detector.draw_detections(packet.frame, detected, camera_fps.get(serial, 0.0))
                 for seat, view in seats.items():
                     polygon = view.corners.astype(np.int32)
                     cv2.polylines(preview, [polygon], True, (0, 210, 240), 2)
@@ -209,6 +218,22 @@ def live(args, app, log):
                 show_camera_window(title, packet.camera_id, preview, windows)
                 if cv2.waitKey(1) & 255 in (27, ord("q")):
                     break
+            processed += 1
+            # Exclude model startup from the throughput measurement.
+            if processed == 10:
+                measured_start = time.perf_counter()
+            elif processed > 10:
+                measured += 1
+                predict_ms += detected['processing_time_ms']
+                if args.profile and measured % 100 == 0:
+                    elapsed = time.perf_counter()-measured_start
+                    print(f'Pipeline: {measured/elapsed:.2f} FPS | YOLO mean: {predict_ms/measured:.2f} ms', flush=True)
+            if args.max_frames is not None and processed >= args.max_frames:
+                break
+        if args.profile and measured:
+            elapsed = time.perf_counter()-measured_start
+            print(f'Pipeline final: {measured/elapsed:.2f} FPS | '
+                  f'YOLO mean: {predict_ms/measured:.2f} ms | frames={measured}', flush=True)
 
 
 def demo(args, app, log):
@@ -257,6 +282,13 @@ def seat_number(text):
     return value
 
 
+def positive_int(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError('Use a positive integer.')
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -270,6 +302,8 @@ def main():
     capture.add_argument("file", type=Path)
     capture.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     capture.add_argument("--no-display", action="store_true")
+    capture.add_argument("--max-frames", type=positive_int, help="Stop after this many frames")
+    capture.add_argument("--profile", action="store_true", help="Report pipeline FPS after 10 startup frames")
     simulation = modes.add_parser("demo", help="Run a synthetic two-view sequence without hardware")
     simulation.add_argument("--seat", type=seat_number, default=1)
     for command in (capture, simulation):
