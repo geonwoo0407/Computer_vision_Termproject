@@ -1,6 +1,7 @@
 import unittest
 import json
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 from seat_app import SeatApp
 from seat_fusion import Observation, SeatFusion
@@ -28,7 +29,40 @@ class EmptyRefreshTests(unittest.TestCase):
         self.send(105.1, (True, False))
         self.assertEqual(self.client.request.call_count, 3)
         self.send(120, (True, False))
-        self.assertEqual(self.client.request.call_count, 3)
+        self.assertEqual(self.client.request.call_count, 4)
+
+    def response(self, status, payload):
+        return SimpleNamespace(status=status, read=lambda: json.dumps(payload).encode())
+
+    def test_demo_mode_is_recovered_then_next_fresh_frame_is_published(self):
+        self.app.delivered[8] = (True, False)
+        self.client.getresponse.side_effect = [
+            self.response(409, {'error': '현재 모드와 입력 출처가 다릅니다.'}),
+            self.response(200, {'mode': 'camera'}),
+            self.response(200, {'mode': 'camera'}),
+        ]
+        self.send(100)
+        self.assertEqual(self.app.delivered, {})
+        payloads = [json.loads(c.args[2]) for c in self.client.request.call_args_list]
+        self.assertEqual(payloads[1], {'action': 'mode', 'mode': 'camera'})
+        self.assertEqual(len(payloads), 2)
+        self.send(100.1)
+        self.assertEqual(self.app.delivered[7], (False, False))
+
+    def test_unrelated_conflict_does_not_change_mode(self):
+        self.client.getresponse.return_value = self.response(409, {'error': 'Other conflict'})
+        with self.assertRaises(ValueError):
+            self.send(100)
+        self.assertEqual(self.client.request.call_count, 1)
+
+    def test_mode_activation_failure_retries_without_caching_a_delivery(self):
+        self.client.getresponse.side_effect = [
+            self.response(409, {'error': '현재 모드와 입력 출처가 다릅니다.'}),
+            self.response(503, {}),
+        ]
+        self.send(100)
+        self.assertNotIn(7, self.app.delivered)
+        self.assertEqual(self.app.retry_at, 102)
 
     def test_stale_and_future_observations_do_not_extend_empty_confirmation(self):
         self.send(100)

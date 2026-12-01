@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from seat_fusion import MAX_SAMPLE_GAP
 
-EMPTY_REFRESH_SECONDS = 5.0
+STATE_REFRESH_SECONDS = 5.0
 DEPARTURE_BOUNDARIES = (5.0, 10.0, 17.0, 20.0)
 
 class SeatApp:
@@ -43,6 +43,37 @@ class SeatApp:
         self.delivered_absence = {}
         self.retry_at = 0.0
 
+    def _post(self, payload):
+        with closing(self.connection(self.host, self.port, timeout=2)) as client:
+            client.request("POST", "/api/action", json.dumps(payload), self.headers)
+            response = client.getresponse()
+            return response.status, response.read()
+
+    def _recover_camera_mode(self, body):
+        try:
+            error = json.loads(body).get('error')
+        except (ValueError, TypeError, AttributeError):
+            return False
+        if error != '현재 모드와 입력 출처가 다릅니다.':
+            return False
+        status, body = self._post({'action': 'mode', 'mode': 'camera'})
+        if status == 403:
+            raise ValueError("SeatSense rejected admin authentication. Check SEAT_ADMIN_PASSWORD.")
+        if status != 200:
+            raise OSError(f"SeatSense camera-mode activation HTTP {status}")
+        try:
+            enabled = json.loads(body).get('mode') == 'camera'
+        except (ValueError, TypeError, AttributeError):
+            enabled = False
+        if not enabled:
+            raise OSError("SeatSense did not confirm camera mode")
+        self.delivered.clear()
+        self.delivered_at.clear()
+        self.delivered_owners.clear()
+        self.delivered_absence.clear()
+        print("SeatSense camera input enabled automatically; sending fresh observations.", flush=True)
+        return True
+
     def send(self, seat, state, captured, absence_started=None, owner_ids=None):
         now = time.monotonic()
         if now < self.retry_at or not 0 <= now-captured <= self.max_observation_age:
@@ -52,8 +83,7 @@ class SeatApp:
         previous_elapsed = self.delivered_absence.get(seat, 0.)
         deadline_due = any(previous_elapsed < seconds <= elapsed for seconds in DEPARTURE_BOUNDARIES)
         restarted = elapsed < previous_elapsed
-        if unchanged and not deadline_due and not restarted and (
-                state[0] or now - self.delivered_at[seat] < EMPTY_REFRESH_SECONDS):
+        if unchanged and not deadline_due and not restarted and now - self.delivered_at[seat] < STATE_REFRESH_SECONDS:
             return
         payload = dict(action="detect", source="camera", seat_id=seat,
                        occupied=state[0], belongings=state[1])
@@ -63,15 +93,12 @@ class SeatApp:
             payload['occupant_owner_id'] = owner_ids.get('occupant_owner_id') if state[0] else None
             payload['belongings_owner_id'] = owner_ids.get('belongings_owner_id') if state[1] else None
         try:
-            with closing(self.connection(self.host, self.port, timeout=2)) as client:
-                client.request("POST", "/api/action", json.dumps(payload), self.headers)
-                response = client.getresponse()
-                status = response.status
-                response.read()
+            status, body = self._post(payload)
             if status == 403:
                 raise ValueError("SeatSense rejected admin authentication. Check SEAT_ADMIN_PASSWORD.")
-            if status == 409:
-                raise ValueError("In SeatSense /demo select 카메라 API 모드.")
+            if status == 409 and self._recover_camera_mode(body):
+                # Mode negotiation may outlive this sample. Resume with the next fresh frame.
+                return
             if 400 <= status < 500:
                 raise ValueError(f"SeatSense rejected seat {seat} with HTTP {status}.")
             if status != 200:

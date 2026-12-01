@@ -46,10 +46,10 @@ class CameraPolicyBridgeTests(unittest.TestCase):
             def request(self, method, path, body, headers):
                 test.payloads.append(json.loads(body))
                 self.response = test.manager.post(path, json=json.loads(body))
-                test.assertEqual(self.response.status_code, 200, self.response.json)
+                test.assertIn(self.response.status_code, (200, 409), self.response.json)
 
             def getresponse(self):
-                return SimpleNamespace(status=self.response.status_code, read=lambda: b'')
+                return SimpleNamespace(status=self.response.status_code, read=lambda: self.response.data)
 
             def close(self):
                 pass
@@ -138,6 +138,17 @@ class CameraPolicyBridgeTests(unittest.TestCase):
             self.assertFalse(state['seats'][6]['occupied'])
         state = self.sample(14.25, [PERSON])
         self.assertTrue(state['seats'][6]['occupied'])
+
+    def test_app_reset_to_demo_recovers_while_occupied_state_is_unchanged(self):
+        for quarter in range(13):
+            self.sample(quarter / 4, [PERSON])
+        self.manager.post('/api/action', json={'action': 'mode', 'mode': 'demo'})
+        self.manager.post('/api/action', json={'action': 'reset'})
+        for quarter in range(13, 33):
+            state = self.sample(quarter / 4, [PERSON])
+        self.assertEqual(state['mode'], 'camera')
+        self.assertTrue(state['seats'][6]['occupied'])
+        self.assertIn({'action': 'mode', 'mode': 'camera'}, self.payloads)
 
 
 if __name__ == '__main__':
