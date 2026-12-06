@@ -1,4 +1,12 @@
-# 열람실 좌석 관리 · Flask 발표용 웹앱
+# SeatSense · 두 카메라로 관측하는 열람실 좌석 관리 시스템
+
+두 대의 RealSense가 같은 좌석을 앞뒤에서 관측합니다. 먼저 체커보드로 두 카메라의 상대 위치와 방향을 구하고, 독립된 자세에서 오차를 측정합니다. 그 결과로 책상 영역을 반대편 영상에 투영해 좌석 번호를 연결합니다. 실시간 관측에서는 두 시점의 RGB 증거를 좌석별로 합치고, Flask 앱에서 예약 정보와 대조해 화면과 LED에 반영합니다.
+
+| 작업 | 시작할 곳 |
+| --- | --- |
+| 카메라 설치, 스테레오 보정, 오차 검증, 좌석 ROI 등록 | [현장 캘리브레이션 절차](vision/CALIBRATION.md) |
+| PC·Jetson 환경 설정, YOLO 실행과 RGB-D 관측 | [비전 모듈](vision/README.md) |
+| 웹앱과 ESP32 좌석 LED 연결 | [LED 연동](seat_led/README.md) |
 
 ## Ubuntu에서 실행
 
@@ -11,8 +19,6 @@ python app.py
 ```
 
 브라우저에서 `http://127.0.0.1:5000`을 엽니다. 학생은 **회원가입**에서 학번, 이름, 비밀번호를 등록하면 바로 로그인됩니다. 이후에는 **로그인**에서 학번으로 같은 계정의 예약을 이용합니다. 비로그인 상태에서도 잔여좌석과 배치도를 볼 수 있습니다.
-
-카메라 없이 웹앱과 비전 연동을 시연하거나 Jetson에서 RGB 영상 및 RealSense를 사용하려면 [비전 모듈의 Jetson 실행 방법](computer_vision_term/README.md#jetson-ubuntu-2204--python-310)을 참고하세요.
 
 ## Render에 시험 배포
 
@@ -37,24 +43,18 @@ Render 무료 Web Service는 시험용입니다. 일정 시간 요청이 없으�
 보존하는 운영 단계에서는 PostgreSQL로 이전하거나 유료 Persistent Disk를 붙이고
 `SEAT_DATABASE=/var/data/seats.db`를 설정해야 합니다.
 
-## 기존 VS Code 프로젝트에 적용 (Windows)
-1. 기존 폴더를 백업합니다. 이 ZIP을 별도 폴더에 풉니다.
-2. 기존 프로젝트의 app.py가 있는 위치에 ZIP의 내용을 모두 덮어쓰세요. 기존 .venv는 삭제하지 않습니다.
-3. VS Code에서 프로젝트 폴더를 열고 터미널을 실행합니다.
+## Windows에서 웹앱 실행
 
-기존 가상환경 사용:
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe app.py
-```
-새 폴더에서 시작한다면 먼저:
+VS Code에서 프로젝트 최상위 폴더를 열고 PowerShell에서 실행합니다. 처음 실행할 때는 가상환경을 만듭니다.
+
 ```powershell
 py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '관리자 비밀번호' -AsSecureString)).Password
+.\.venv\Scripts\python.exe app.py
 ```
-4. 브라우저에서 http://127.0.0.1:5000 을 엽니다.
-학생: / · 관리자: /admin · 시연: /demo
-서버 종료는 터미널에서 Ctrl+C.
-휴대폰은 통신 가능한 같은 Wi-Fi에 연결하고 http://노트북IPv4주소:5000 으로 접속합니다. Windows ipconfig에서 주소를 확인합니다. 필요하면 개인 네트워크에서 Python 방화벽 접근을 허용합니다. 학교 Wi-Fi는 기기 간 통신이 제한될 수 있습니다.
+
+브라우저에서 `http://127.0.0.1:5000`을 엽니다. 휴대폰은 같은 네트워크에서 `http://노트북IPv4주소:5000`으로 접속합니다. Windows에서는 `ipconfig`로 주소를 확인할 수 있습니다.
 
 ## 관리자 인증과 데이터 보존
 
@@ -73,7 +73,7 @@ $env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '�
 
 학생은 로그인 후 예약·이동·반납을 할 수 있습니다. 서버가 서명된 세션의 계정으로 예약 소유권을 확인합니다. 관리 및 시연 작업은 관리자 인증이 필요합니다.
 관리자 메뉴의 **학생정보**에서 가입한 학생의 이름(부분 일치) 또는 학번(정확히 일치)을 검색할 수 있습니다. 예약 권한 부여/예약자 지정 시 가입한 학생의 학번를 입력합니다. 권한 해제는 기존처럼 관리자가 수행할 수 있습니다.
-카메라 입력과 2D 좌석 판정은 `computer_vision_term/`에서 실행합니다. Jetson의 물리 LED 출력은 앱의 최종 점유·예약 상태를 읽는 별도 프로그램에서 제어합니다. [Jetson·ESP32 연동 안내](seat_led/README.md)
+카메라 입력, 스테레오 보정, 좌석별 RGB 관측은 `vision/`에서 실행합니다. Jetson의 물리 LED 출력은 앱의 최종 점유·예약 상태를 읽는 별도 프로그램에서 제어합니다. [Jetson·ESP32 연동 안내](seat_led/README.md)
 
 ## 상태 판정
 
@@ -151,12 +151,7 @@ belongings_pending_until은 짐만 있는 상태의 첫 수신 시점 + 3초(Uni
 예약/미예약 수명주기, 타이머 유지/복귀, 권한 전환, 짐만 감지, 입력 검증, 모드 분리, 데이터 영속성, 페이지 응답을 검사합니다.
 
 
-## 반납 업데이트 적용 (데이터 유지)
-1. 실행 중인 서버를 Ctrl+C로 종료합니다.
-2. 기존 프로젝트 전체를 백업합니다. 특히 instance 폴더를 보존하세요.
-3. ZIP 파일을 **기존 프로젝트 폴더에 덮어씁니다**. 기존 폴더를 삭제하거나 새 폴더에서 실행하지 마세요.
-4. .venv 및 instance 폴더는 삭제하지 않습니다. ZIP에는 DB, 비밀키, 가상환경이 들어 있지 않습니다.
-5. 기존 방식으로 서버를 다시 실행하고 브라우저에서 Ctrl+F5로 새로고침합니다.
+## 예약 데이터 저장
 
 첫 실행 시 기존 seats 테이블에 누락된 좌석(1~288번 범위)과 소유자 열을 추가하고 visitors, reservation_events 테이블을 생성합니다. 기존 예약, 감지 상태, used 및 away_since를 덮어쓰거나 초기화하지 않습니다. 변경 이후 예약·반납·관리자 작업은 reservation_events에 별도 보관됩니다. 업데이트 전 과거 이벤트는 원본에 기록되지 않았으므로 복원하지 않습니다.
 instance/seats.db.secret은 쿠키 서명을 위한 새 파일이며 자동 생성됩니다. 서버 재시작 이후 같은 이용자로 유지하려면 DB와 함께 보존하세요. 쿠키를 삭제하면 학생 계정으로 다시 로그인하세요.

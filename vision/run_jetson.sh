@@ -31,6 +31,9 @@ case "$mode" in
         fi
         exec "$jetson_env/bin/python" multiview.py "$@" "${config_args[@]}"
         ;;
+    board)
+        exec "$jetson_env/bin/python" stereo_board.py "${config_args[@]}" "$@"
+        ;;
     points)
         exec "$jetson_env/bin/python" stereo_points.py "$@" "${config_args[@]}"
         ;;
@@ -41,7 +44,7 @@ case "$mode" in
         exec "$jetson_env/bin/python" -m unittest discover -s tests "$@"
         ;;
     *)
-        echo "Usage: $0 {main|multiview|points|benchmark|export|test} [arguments]" >&2
+        echo "Usage: $0 {board|points|multiview|main|benchmark|export|test} [arguments]" >&2
         exit 2
         ;;
 esac

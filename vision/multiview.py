@@ -1,4 +1,4 @@
-"""Calibrate one or two fixed RGB cameras and feed observations to SeatSense."""
+"""Register seat regions in one or two fixed camera views and send observations to SeatSense."""
 
 import argparse
 import base64
@@ -187,7 +187,7 @@ def calibrate_projected(args, config, stereo):
 
 def calibrate(args):
     if args.file.exists():
-        raise ValueError("Calibration file already exists. Choose a new filename.")
+        raise ValueError("Seat ROI file already exists. Choose a new filename.")
     if len(args.serials) not in (1, 2) or len(set(args.serials)) != len(args.serials):
         raise ValueError("Select one or two distinct RealSense serials.")
     if len(set(args.seats)) != len(args.seats):
@@ -256,7 +256,7 @@ def calibrate(args):
     args.file.parent.mkdir(parents=True, exist_ok=True)
     with args.file.open("xb") as output:
         np.savez_compressed(output, views=json.dumps(views), **images)
-    print(f"Saved calibration for {args.seats} to {args.file}")
+    print(f"Saved seat ROIs for {args.seats} to {args.file}")
 
 
 def read_views(path):
@@ -497,15 +497,17 @@ def positive_int(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    setup = modes.add_parser("calibrate", help="Capture empty references and select seat regions")
+    setup = modes.add_parser("register-seats", aliases=["calibrate"],
+                             help="Capture empty reference images and register each seat's regions")
+    setup.set_defaults(mode="register-seats")
     setup.add_argument("file", type=Path)
     setup.add_argument("--serials", nargs="+", required=True, help="One or two RealSense serials")
     setup.add_argument("--seats", nargs="+", type=seat_number, required=True)
-    setup.add_argument("--stereo", type=Path, help="Check selected A/B/C/D points against saved epipolar geometry")
+    setup.add_argument("--stereo", type=Path, help="Stereo calibration JSON for ROI projection or epipolar checks")
     setup.add_argument("--auto-project", action="store_true",
                        help="Select ROIs only in the first camera; project table and estimate chair ROI in the second")
     setup.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
-    capture = modes.add_parser("live", help="Start the calibrated RGB pipeline")
+    capture = modes.add_parser("live", help="Observe registered seats using RGB frames")
     capture.add_argument("file", type=Path)
     capture.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     capture.add_argument("--no-display", action="store_true")
@@ -519,7 +521,7 @@ def main():
     args = parser.parse_args()
     log = None
     try:
-        if args.mode == "calibrate":
+        if args.mode == "register-seats":
             calibrate(args)
         else:
             app = SeatApp(args.app_url) if args.app_url else None
@@ -538,7 +540,7 @@ def main():
     finally:
         if log is not None:
             log.close()
-        if args.mode == "calibrate" or (args.mode == "live" and not args.no_display):
+        if args.mode == "register-seats" or (args.mode == "live" and not args.no_display):
             cv2.destroyAllWindows()
     return 0
 

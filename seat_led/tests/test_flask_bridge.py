@@ -146,7 +146,7 @@ class FlaskBridgeTests(IsolatedAsyncioTestCase):
         start = len(history.messages)
         process = await asyncio.create_subprocess_exec(
             sys.executable, "multiview.py", "demo", "--seat", "7", "--app-url", base,
-            cwd=ROOT / "computer_vision_term", env=dict(os.environ, **env),
+            cwd=ROOT / "vision", env=dict(os.environ, **env),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         try:

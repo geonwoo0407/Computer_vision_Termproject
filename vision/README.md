@@ -5,7 +5,9 @@ RGB-D 입력, YOLO 객체 검출, 객체별 거리/카메라 좌표, 좌석 ROI 
 바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. Tracking ID,
 사람-소지품 소유 관계, 최종 좌석 상태는 이 모듈에서 결정하지 않습니다.
 
-2D 좌석 관측을 Flask와 Jetson·ESP32 LED에 연동하는 절차는 [좌석 LED 안내](../seat_led/README.md)에 있습니다.
+두 카메라를 설치하면 **스테레오 보정 → 오차 검증 → 좌석 ROI 등록 → 실시간 관측** 순서로 진행합니다. 보정값은 `stereo.json`, 좌석 영역과 빈 좌석 기준 영상은 `seats.npz`에 저장합니다. [현장 캘리브레이션 절차](CALIBRATION.md)
+
+실시간 관측을 Flask 앱과 ESP32 LED에 연결하는 방법은 [좌석 LED 안내](../seat_led/README.md)에 있습니다.
 
 ## Jetson에서 TensorRT로 실행
 
@@ -19,36 +21,34 @@ Jetson 설정의 `compiled_nms: true`는 torchvision의 컴파일된 NMS를 사�
 책상 색 변화 계산은 세 채널 전용 합계·최댓값 연산으로 최적화했습니다.
 기존 수식과의 정확한 배열 일치 및 연속 관측 결과를 회귀 테스트로 검사합니다.
 
-저장소 루트에서 실행합니다. 상대 경로 인수는 `computer_vision_term` 기준입니다.
+저장소 루트에서 실행합니다. 상대 경로 인수는 `vision` 기준입니다.
 
 ```bash
 # 실제 연결된 카메라 확인
-./computer_vision_term/run_jetson.sh main --list-cameras
+./vision/run_jetson.sh main --list-cameras
 
 # RGB-D 검출 및 화면 표시 (카메라가 여러 대면 --serial 번호 지정)
-./computer_vision_term/run_jetson.sh main
+./vision/run_jetson.sh main
 
-# 기존 좌석 캘리브레이션을 그대로 사용
-./computer_vision_term/run_jetson.sh multiview live output/roi_single_22_27_20261201_054054.npz --profile
+# 현장에서 등록한 좌석 ROI로 두 카메라 실행
+./vision/run_jetson.sh multiview live output/reading_room/seats.npz --profile
 
 # 종료 조건이 있는 실제 카메라 시험: 초기 10프레임 이후 전체 처리 FPS 출력
-./computer_vision_term/run_jetson.sh multiview live output/roi_single_22_27_20261201_054054.npz --no-display --profile --max-frames 310
+./vision/run_jetson.sh multiview live output/reading_room/seats.npz --no-display --profile --max-frames 310
 
 # 기존 API 연결은 같은 명령에 --app-url http://127.0.0.1:5000 추가
 # SEAT_ADMIN_PASSWORD는 기존 방식으로 환경변수에 설정
 ```
 
-좌석 캘리브레이션 파일에는 카메라 시리얼과 구도가 들어 있습니다. 위 파일은
-이 Jetson의 기존 파일 예시이며 다른 카메라/구도에는 해당 캘리브레이션을 사용해야
-합니다. 실행 직후 `YOLO backend=TensorRTBackend device=cuda:0`이 출력되는지
+위 명령은 현장 절차에서 생성한 좌석 파일을 사용합니다. 다른 폴더에 등록했다면 해당 NPZ 경로를 넣습니다. 실행 직후 `YOLO backend=TensorRTBackend device=cuda:0`이 출력되는지
 확인하세요. `input_fp16` 표시는 입력 텐서 형식이며, 내부 FP16 계산 여부와는 다릅니다.
 엔진을 불러오지 못하면 오류로 종료하며 CPU로 자동 전환하지 않습니다.
 
 반복 검증 명령:
 
 ```bash
-./computer_vision_term/run_jetson.sh test -v
-./computer_vision_term/run_jetson.sh benchmark output/ubuntu-smoke.mp4 --frames 100 --output output/jetson/new_benchmark.json
+./vision/run_jetson.sh test -v
+./vision/run_jetson.sh benchmark output/ubuntu-smoke.mp4 --frames 100 --output output/jetson/new_benchmark.json
 ```
 
 벤치마크는 저장된 영상을 메모리에 읽은 뒤 워밍업을 제외하고 검출 호출 전체를
@@ -63,8 +63,8 @@ JetPack이 설치한 TensorRT 10.3을 사용하며 시스템 패키지를 교체
 
 ```bash
 python3 -m venv --without-pip --system-site-packages .venv-jetson
-.venv-linux/bin/python -m pip --python .venv-jetson/bin/python install -r computer_vision_term/requirements.jetson.txt
-./computer_vision_term/run_jetson.sh export
+.venv-linux/bin/python -m pip --python .venv-jetson/bin/python install -r vision/requirements.jetson.txt
+./vision/run_jetson.sh export
 ```
 
 실행기는 cuDSS 라이브러리 경로도 설정하므로 GPU 작업에는 `run_jetson.sh`를
@@ -85,15 +85,13 @@ python3 -m venv --without-pip --system-site-packages .venv-jetson
 | 회귀 테스트 | CPU/GPU 환경 각각 34개 통과 |
 | 저장 입력 검출 비교 | 48개 박스 모두 대응, 최소 IoU 0.9826 |
 
-상세 기록은 `output/jetson/validation.json`, 원본 실행 코드 백업은
-`output/jetson/original_vision_source.zip`에 있습니다. 물리적인 두 카메라의 처리량은
-아직 측정하지 않았습니다. 검출 비교는 저장된 표본에 한정되며 전체 정확도 평가를
+위 FPS는 한 카메라에서 측정한 값입니다. 검출 비교는 저장된 표본에 한정되며 전체 정확도 평가를
 대체하지 않습니다. 장면과 다른 실행 프로그램에 따라 FPS는 달라집니다.
 
 ## Windows에서 실행
 
 64비트 Python 3.12가 설치된 Windows에서 PowerShell을 열고 이 README가 있는
-`computer_vision_term` 폴더로 이동합니다. 처음 한 번 `.\setup_windows.cmd`를
+`vision` 폴더로 이동합니다. 처음 한 번 `.\setup_windows.cmd`를
 실행하면 이 폴더의 `.venv`에 CPU용 PyTorch, OpenCV, RealSense와 시연용 Flask를 설치합니다.
 RealSense D435/D435i 두 대를 연결한 뒤 `.\run_windows.cmd`를 실행하면 시리얼
 번호 순서대로 `camera_1`, `camera_2`에 배정하고 두 RGB-D 입력으로 YOLO를
@@ -133,7 +131,7 @@ PowerShell에서 아래 예시의
 
 ## PC 환경 준비
 
-Python 3.10 이상을 권장합니다. `computer_vision_term/` 폴더에서 다음 명령을 실행합니다.
+Python 3.10 이상을 권장합니다. `vision/` 폴더에서 다음 명령을 실행합니다.
 
 ```bash
 python -m pip install -r requirements.txt
@@ -162,242 +160,26 @@ python -m pip install -r requirements.txt
 python3 -m venv .venv-linux
 source .venv-linux/bin/activate
 python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchvision==0.25.0
-python -m pip install -r requirements.txt -r computer_vision_term/requirements.txt
+python -m pip install -r requirements.txt -r vision/requirements.txt
 ```
 
 카메라 없이 웹앱 연동을 시연하거나, RGB 동영상에서 YOLO 검출 결과를 확인할 수 있습니다.
 
 ```bash
-python computer_vision_term/demo_local.py
-python computer_vision_term/main.py --input-type video --source /path/to/video.mp4 \
-  --model computer_vision_term/yolo11n.pt --no-display --max-frames 10 \
-  --jsonl computer_vision_term/output/detections.jsonl
+python vision/demo_local.py
+python vision/main.py --input-type video --source /path/to/video.mp4 \
+  --model vision/yolo11n.pt --no-display --max-frames 10 \
+  --jsonl vision/output/detections.jsonl
 ```
 
 두 번째 명령에는 실제 동영상 경로를 넣습니다. 모델 파일이 없으면 첫 실행에 다운로드합니다.
 RealSense를 쓰려면 `python -m pip install 'pyrealsense2>=2.54'`를 실행하고 카메라를 USB 3 포트에 연결합니다.
-`python computer_vision_term/main.py --list-cameras`로 시리얼을 확인한 뒤 아래 RGB-D 진단 명령에 넣습니다.
+`python vision/main.py --list-cameras`로 시리얼을 확인한 뒤 아래 RGB-D 진단 명령에 넣습니다.
 Jetson GPU로 실행하려면 [NVIDIA Jetson용 PyTorch 설치 안내](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/)에 따라 JetPack에 맞는 CUDA 지원 환경을 준비합니다.
 
 ## 실행
 
-### 현재 Jetson의 임시 Depth 보정
-
-`config.jetson.json`의 `realsense_depth_offsets_m`은 시리얼별 소프트웨어 깊이 보정입니다.
-현재 `148522071908`에만 `+0.107m`를 적용합니다. 유효한 Depth에 한 번 더한 뒤 XYZ를
-계산하며, 깊이가 없는 0값은 유지합니다. 카메라 순서가 바뀌어도 시리얼로 선택합니다.
-`main.py`, `stereo_board.py`, `stereo_points.py`에서 이 설정 파일을 사용해야 적용됩니다.
-시작 로그에 적용량이 나오며, 체커보드 검증 CSV에는 보정 후 `depth_m_1/2`, 보정 전
-`sensor_depth_m_1/2`, 적용량 `depth_offset_m_1/2`를 함께 기록합니다.
-설정값을 `0.0`으로 바꾸거나 해당 항목을 제거하면 보정이 꺼집니다.
-
-이는 저장된 첫 검증 312개 점으로 계산한 상대 위치 보정이며 절대 거리 보정은 아닙니다.
-두 번째 검증에서 카메라 1의 깊이 이상이 있었던 촬영을 제외하면 평균 3D 오차가
-약 11.17cm에서 3.24cm로 줄었지만, 이상 촬영을 포함한 최대 오차는 오히려 증가했습니다.
-카메라 고정 상태에서 기존 RGB 체커보드 보정행렬은 그대로 사용하고, 새로운 위치의 보드로
-검증한 뒤 사용합니다. 카메라를 재배치하면 보정행렬을 다시 구해야 합니다.
-Depth로 맞춘 수동 대응점 보정(`stereo_points.py`)은 깊이 보정량이 바뀌면 다시 계산해야 합니다.
-
-`multiview.py calibrate --auto-project --stereo ...`는 카메라 1의 RGB-D로 카메라 2의 ROI를
-생성합니다. `--auto-project`가 없으면 기존 수동 지정 방식을 유지합니다. 실행 단계인
-`multiview live`는 저장된 ROI와 RGB만 사용하므로 추가 Depth 처리 비용이 없습니다.
-
-### 카메라 1에서만 ROI 지정 후 카메라 2로 자동 투영
-
-카메라는 체커보드 보정 때의 위치와 방향을 유지합니다. 두 화면에서 같은 책상이 보여야
-합니다. 사람·소지품·체커보드를 치우고 실제로 고정해 사용할 의자는 남겨 둡니다.
-
-```bash
-cd /home/jet/Computer_vision_Termproject
-AUTO_ROI_FILE="$PWD/computer_vision_term/output/roi_auto_22_27_$(date +%Y%m%d_%H%M%S).npz"
-.venv-linux/bin/python computer_vision_term/multiview.py calibrate "$AUTO_ROI_FILE" \
-  --config computer_vision_term/config.jetson.json \
-  --serials 948522070995 148522071908 --seats 22 23 24 25 26 27 \
-  --stereo "$PWD/computer_vision_term/output/board_20261202_040405/stereo.json" \
-  --auto-project
-./computer_vision_term/run_jetson.sh multiview live "$AUTO_ROI_FILE" --profile
-```
-
-- `F`: 양쪽의 빈 좌석 RGB와 Depth를 15쌍 캡처합니다. 캡처 중에는 장면을 고정합니다.
-- 카메라 1에서 좌석별 책상 꼭짓점 4개를 둘레 순서로 클릭하고 Enter를 누릅니다.
-  이어서 의자·착석 영역을 드래그하고 Enter를 누릅니다.
-- 카메라 2에는 클릭 없이 ROI가 나타납니다. 양쪽 책상과 착석 영역을 확인한 뒤 Enter로
-  받아들입니다. `R`은 해당 좌석을 카메라 1에서 다시 선택, `F`는 모든 좌석을 새로 캡처,
-  `Q`는 저장 없이 종료합니다. 모든 좌석을 확인한 후 새 파일로 저장합니다.
-
-책상 내부의 유효 Depth로 평면을 추정하고, 카메라 1의 꼭짓점 광선과 평면의 교점을
-카메라 2로 변환·투영합니다. Depth가 부족하거나 평면이 불안정하거나 ROI가 카메라 2
-밖으로 나가면 자동 저장하지 않습니다. 출력되는 평면 RMSE는 그 평면의 적합 오차이며,
-두 카메라 간 실제 위치 오차 또는 자동 ROI 정확도를 뜻하지 않습니다.
-
-의자·착석 사각형은 단일 평면이 아니므로, 카메라 1 사각형 안 Depth의 10~90백분위
-범위로 시야 공간을 만들고 카메라 2에 투영한 바운딩 박스를 **추정 영역**으로 사용합니다.
-빈 의자의 깊이만으로 앉은 사람의 몸 전체 위치를 보장할 수 없으므로 실제 착석 테스트가
-필요합니다. 확인 화면의 노란 책상과 파란 착석 영역이 맞지 않으면 저장하지 말고 다시
-선택합니다. 이 기능은 원근변환으로 화면상의 사각형을 복사하는 기능이 아닙니다.
-
-NPZ에는 기존 `views`/`reference_0/1` 외에 보정행렬·시리얼·내부 파라미터·깊이 보정량·
-투영 방법과 설정 당시 Depth도 저장합니다. 기존 실행·좌석 융합·앱 상태 로직은 그대로
-사용합니다. 실행 화면의 ROI 표시를 카메라 1에만 하는 설정도 유지합니다.
-
-### 체커보드 없이 책상 대응점 + depth로 3D 좌표계 맞추기
-
-`stereo_points.py`는 두 카메라에서 같은 실제 점을 직접 선택하고 RGB에 정렬된
-Depth로 3D 대응점을 만듭니다. 스케일을 바꾸지 않는 회전·이동을 계산해 기존
-`StereoCalibration` JSON 형식으로 저장합니다. `main.py --stereo`와
-`multiview.py calibrate --stereo`에서 읽을 수 있습니다. ROI 자동 생성은 `--auto-project`를 추가하며,
-`multiview live`의 기존 RGB 좌석 판정 방식은 바뀌지 않습니다.
-
-점 번호는 좌석 번호가 아닙니다. 한 책상에 놓은 서로 다른 기준점의 번호이며, 두 카메라에서 같은 실제 점을 짝지어 선택합니다.
-
-**현장 준비**
-
-- 카메라 두 대와 책상을 고정합니다. 다른 카메라 실행 프로그램은 먼저 종료합니다.
-- 책상 안쪽에 작고 무광인 테이프를 붙이고 선택할 중심점을 표시합니다.
-  계산용 1~4번과 별도 검증용 5~7번을 준비합니다. 모든 점이 두 카메라에 보여야 합니다.
-- 점을 책상 전체에 두 방향으로 넓게 분산합니다. 일직선이나 한쪽 구석에 몰지 않습니다.
-  검증 점도 가능하면 삼각형처럼 분산하고 계산 점에서 최소 2cm 떨어뜨립니다. 검증에서는 점이 일직선이거나 분산 범위가 작아도 오차를 계산하지만, 그 결과가 확인하는 공간 범위는 좁습니다.
-  번호를 화면상 순서가 아니라 같은 실제 마커의 번호로 맞춥니다.
-- 책상 모서리, 유리/반사 부분, 손이 가린 위치는 피합니다. 움직이는 대상은 이 방식에 쓰지 않습니다.
-
-프로젝트 루트의 **같은 터미널**에서 실행합니다. 아래 폴더는 새로 만들어 기존 결과를 보존합니다.
-
-```bash
-cd /home/jet/Computer_vision_Termproject
-TABLE_CAL_DIR="$PWD/computer_vision_term/output/table_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "$TABLE_CAL_DIR"
-
-./computer_vision_term/run_jetson.sh points capture "$TABLE_CAL_DIR/stereo.json" \
-  --serials 948522070995 148522071908 --points 4
-```
-
-1. 두 화면에서 마커가 보이고 카메라가 안정되면 **F**를 누릅니다. 새 프레임 15쌍의 Depth를 수집합니다.
-2. 안내에 따라 **왼쪽 1번 → 오른쪽 같은 1번 → 왼쪽 2번 → 오른쪽 같은 2번** 순으로 4번까지 클릭합니다.
-3. **Enter**로 측정·계산합니다. **R**은 선택 초기화, **C**는 취소 후 새로 촬영, **Q**는 종료입니다.
-4. 터미널에 점별 대응으로 계산한 회전·이동과 fit RMSE/최대 오차가 나옵니다.
-   잘못 선택했으면 **F**로 다시 시작합니다. **S**를 눌러 저장합니다.
-5. 저장 성공은 독립 검증 성공을 의미하지 않습니다. 카메라와 테이블을 움직이지 않고 다음 단계를 수행합니다.
-
-```bash
-./computer_vision_term/run_jetson.sh points validate "$TABLE_CAL_DIR/stereo.json" \
-  --csv "$TABLE_CAL_DIR/validation.csv" --points 3 --first-label 5
-```
-
-**F → 왼쪽 5번/오른쪽 5번 → 6번/6번 → 7번/7번 → Enter**로 검증합니다.
-저장된 변환을 다시 맞추지 않고 적용해서 평균·최대·RMSE 오차를 mm 단위로 출력하고,
-선택 픽셀·원래 3D 위치·축별 오차·Depth 유효 표본 수를 CSV에 저장한 뒤 종료합니다.
-계산 때 쓴 점 근처를 다시 선택하면 거부합니다. 다른 위치의 새 검증점을 사용하세요.
-검증을 반복하려면 새 CSV 파일명을 지정합니다.
-
-계산/검증용 점을 모두 선택하고 Enter를 누르면 성공 여부와 관계없이, 계산 전에 `stereo.capture-*.npz` 또는 `stereo.validate-*.npz` 진단 자료를 저장합니다. 원본 RGB, 여러 프레임의 정렬 Depth, 클릭 좌표, 3D 좌표와 카메라 설정이 포함됩니다. 같은 이름의 PNG에는 선택점 번호를 표시합니다. 파일은 현재 출력 폴더에만 저장하며 기존 파일을 덮어쓰지 않습니다. 실패 시 `Diagnostic capture saved:` 경로로 원본을 분석할 수 있습니다. 점 사이 거리의 카메라별 차이도 터미널에 출력합니다.
-
-기본 `--max-error-mm 30`은 최대 대응 오차를 보는 초기 진단 기준이며 절대 정확도 보장이 아닙니다.
-캘리브레이션 계산에서 이를 초과하면 저장을 막고, 검증에서 초과하면 CSV는 남기고 종료 코드 2를 반환합니다.
-Depth는 각 점의 5×5 패치와 여러 프레임의 중앙값을 우선 사용하고, 실패하면 중심 3×3 패치를 같은 30mm 기준으로 검사합니다. 3×3에서도 클릭 중심의 유효 Depth·변동·주변과의 일치도를 확인합니다. 사용한 패치 크기는 화면·터미널·저장 데이터에 남습니다. 유효 Depth 부족,
-깊이 혼합/변동과 중복 점을 거부합니다. 변환을 계산하는 단계에서는 좁거나 일직선인 배치도 거부하며, 저장된 변환을 평가하는 검증 단계에는 이 배치 제한을 적용하지 않습니다. 잘못된 대응점을 임의로 제외하지 않습니다.
-`Depth varies too much`가 뜨면 해당 클릭을 채택하지 않습니다. 메시지에 카메라·점 번호, 패치 전체 depth 차이(spread), 프레임 사이 변화(frame drift)를 mm로 표시합니다. 기준 30mm는 그대로 유지합니다. `Enter`를 반복해도 고정된 데이터는 바뀌지 않으므로 손을 치우고 `C → F`로 새로 촬영하세요. 테이블 테두리에서 충분히 안쪽의 무광 표식을 선택하세요.
-평면 위 검증 결과만으로 다른 거리·높이의 정확도를 보장하지 않습니다. 필요하면 별도 높이에서도 검증하세요.
-
-검증 후 객체의 공통 3D 좌표를 기록하려면:
-
-```bash
-./computer_vision_term/run_jetson.sh main \
-  --serials 948522070995 148522071908 --stereo "$TABLE_CAL_DIR/stereo.json" \
-  --jsonl "$TABLE_CAL_DIR/objects_common.jsonl"
-```
-
-책상·의자를 비우고 두 카메라에 좌석 ROI를 등록한 뒤 기존 좌석 판정을 실행하려면:
-
-```bash
-./computer_vision_term/run_jetson.sh multiview calibrate "$TABLE_CAL_DIR/seats.npz" \
-  --serials 948522070995 148522071908 --seats 7 --stereo "$TABLE_CAL_DIR/stereo.json"
-./computer_vision_term/run_jetson.sh multiview live "$TABLE_CAL_DIR/seats.npz" --profile
-```
-
-좌석 등록 시에는 기존의 대응점 5px 검사가 별도로 적용됩니다. 이를 통과하지 못하면
-점 순서와 실제 캘리브레이션 정확도를 다시 확인합니다. 앱 연결 옵션은 기존과 동일합니다.
-카메라 사이 상대 위치가 바뀌면 다시 캘리브레이션합니다. 책상 구도가 바뀌면 ROI/빈 기준 영상도 다시 등록합니다.
-
-계산은 중심을 뺀 3D 대응점에 SVD 기반 Kabsch 회전을 적용하고 이동을 복원합니다.
-[SciPy의 Kabsch 설명](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.transform.Rotation.align_vectors.html),
-[RealSense 역투영 API](https://github.com/realsenseai/librealsense/blob/master/include/librealsense2/rsutil.h).
-
-### 체커보드로 두 RGB 카메라의 3D 좌표계 맞추기
-
-PC의 OpenCV, NumPy, pyrealsense2와 Matplotlib을 사용합니다. 두 D435/D435i를
-USB 3 포트에 연결하고 앞뒤 카메라를 최종 위치에 고정합니다. 같은 프레임에서
-두 카메라에 보드의 **같은 인쇄면 전체**가 보여야 합니다. 마주 보는 구도에서는
-둘 다 내려다보는 책상 위에 놓고 각도를 바꿔 보세요. 반대 면에 별도로 인쇄한
-체커보드는 두께와 원점 차이가 생기므로 이 절차에 쓸 수 없습니다.
-
-1. **보드 준비.** A4 가로 PDF를 100% / 실제 크기로 인쇄해 평평한 판에
-   붙입니다. 기본은 가로 10칸 × 세로 7칸에 **내부 코너 9×6**입니다.
-   여러 칸의 길이를 자로 재고 칸 수로 나눈 실측값을 사용합니다.
-2. **촬영.** 아래 25 mm는 예시입니다. 첫 시리얼이 공통 RGB 좌표계가 됩니다.
-   `--serials`를 생략하면 정확히 두 대가 연결된 경우 시리얼 정렬 순서로
-   지정하고 터미널에 표시합니다. 해상도·FPS는 `config.json`의 RealSense
-   항목, 패턴·칸 크기·목표 쌍 수는 `checkerboard` 또는 CLI로 지정합니다.
-
-```bash
-python stereo_board.py pattern output/board.pdf --inner 9 6 --square-mm 25
-python main.py --list-cameras
-python stereo_board.py capture output/stereo.json \
-  --serials 948522070995 148522071908 --inner 9 6 --square-mm 25 --pairs 20
-```
-
-3. RGB/정렬 Depth 창에서 보드를 정지시키고 **F**로 한 쌍을 고정해 코너를
-   찾습니다. 좌우 화면에서 A(0번)와 B(첫 행의 끝)가 같은 실제 점인지
-   확인합니다. **1 / 2**로 해당 카메라의 번호 방향을 바꾸고 **Enter**로
-   채택합니다. **C**는 현재 쌍 취소, **X**는 수집 목록 초기화입니다.
-   화면 중앙·가장자리, 가까운 곳·먼 곳, 서로 다른 기울기에서 약 20쌍을
-   모읍니다. 두 카메라가 같은 호스트에 도착한 시각 차이 80 ms 이하의 최근
-   프레임을 선택하는 소프트웨어 방식이며 하드웨어 트리거 동기화와 구별됩니다.
-4. **G**로 계산해 회전·이동·재투영 RMS를 보고 **S**로 새 JSON에 저장합니다.
-   출력은 `P_cam1 = R_2to1 @ P_cam2 + t_2to1_m`이며 단위는 m입니다.
-   OpenCV가 반환하는 cam1→cam2 변환을 역변환하고 회전 직교성과 det=+1을
-   검사합니다. 공장 내부 파라미터는 고정합니다. 보정은 왜곡을 제거한 픽셀에서
-   최소제곱으로 두 뷰의 재투영 오차를 줄입니다. 쌍별 RMS가 2 px를 넘으면
-   가장 큰 쌍부터 제외하며 최소 6쌍 및 전체의 70% 이상을 유지합니다.
-5. **독립 검증.** 같은 설치에서 **보정에 쓰지 않은 자세**를 잡고 아래 명령을
-   실행합니다. **F → 코너 번호 확인 → Enter**를 여러 거리와 기울기에서
-   반복하고 **Q**를 누릅니다.
-
-```bash
-python stereo_board.py validate output/stereo.json --csv output/validation.csv
-```
-
-검증 CSV에는 두 카메라의 측정 시각, 유효 Depth 표본 수, 공통 XYZ, 축별
-오차(cam2 측정 − cam1 측정), 3D 거리 오차, 보드 기울기, 별도 자세의
-재투영 오차가 남습니다. 콘솔에는 유효점 수와 평균·최대·RMSE가 표시되고
-유효점이 있으면 거리·기울기별 오차 그래프 PNG가 생성됩니다. 점 깊이는
-정렬된 컬러 좌표의 5×5 패치에서 최소 5개 유효 표본의 중앙값으로 구합니다.
-Depth 홀은 결측으로 남깁니다. 두 측정의 일치도를 실제 절대 위치에 대한
-정확도로 해석하지 않습니다.
-
-**객체 검출과 좌석 등록에서 재사용**
-
-```bash
-python main.py --serials 948522070995 148522071908 --stereo output/stereo.json \
-  --jsonl output/objects_common.jsonl
-python multiview.py calibrate output/seats_checked.npz \
-  --serials 948522070995 148522071908 --seats 1 --stereo output/stereo.json
-```
-
-객체별 `position_3d_m`은 원래 카메라의 RGB 광학 좌표, `position_common_m`은
-1번 RGB 광학 좌표입니다. 유효 Depth가 부족하면 좌표는 null입니다. 함께
-기록되는 검출 신뢰도·유효 Depth 픽셀 수·시리얼·시각을 추적 모듈에 전달합니다.
-좌석 등록에서는 각 A/B/C/D의 양방향 에피폴라 선 거리 중 큰 값이 5 px를
-넘으면 대응점을 다시 선택합니다. 같은 선 위의 다른 점도 통과할 수 있어
-물리적인 A/B/C/D 순서를 직접 확인해야 합니다. 카메라가 이동하면 새로
-보정해야 하고, 시리얼·RGB 스트림 설정이 바뀌면 저장한 설정과 대조합니다.
-
-`stereo_geometry.load_calibration(path)`로 결과를 읽은 뒤
-`cal.get_camera_intrinsics(serial)`, `cal.pixel_to_3d(serial, (u,v), depth_m, timestamp)`,
-`cal.transform_to_common_frame(serial, xyz_m)`를 호출할 수 있습니다.
-`pixel_to_3d`는 유효 여부·시각·공통 XYZ를 반환하며 입력 Depth는 해당 RGB
-픽셀에 정렬된 광학축 깊이(m)입니다. 표준 Brown 모델은 OpenCV로, 계수가 있는
-inverse Brown 모델은 RealSense SDK 역투영으로 처리합니다. 변환을 지원하지
-않는 모델은 이름과 함께 오류를 냅니다. [OpenCV 보정·3D 복원](https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html) · [RealSense 좌표계와 역투영](https://github.com/realsenseai/librealsense/wiki/Projection-in-RealSense-SDK-2.0)
+두 카메라의 현장 설정과 실시간 실행 명령은 [현장 캘리브레이션 절차](CALIBRATION.md)에 있습니다. 아래 예제는 단일 카메라 시험과 좌석 관측의 앱 연동을 다룹니다.
 
 ### RealSense 한 대로 7번 좌석 시험
 
@@ -405,7 +187,7 @@ inverse Brown 모델은 RealSense SDK 역투영으로 처리합니다. 변환을
 보이도록 카메라를 고정합니다. 아래의 `CAMERA_SERIAL`을 실제 시리얼로 바꿉니다.
 
 ```bash
-../.venv-linux/bin/python multiview.py calibrate output/seat7_single.npz --serials CAMERA_SERIAL --seats 7
+../.venv-linux/bin/python multiview.py register-seats output/seat7_single.npz --serials CAMERA_SERIAL --seats 7
 ../.venv-linux/bin/python multiview.py live output/seat7_single.npz --app-url http://127.0.0.1:5000
 ```
 
@@ -439,11 +221,11 @@ python demo_local.py
 `--jsonl output/demo.jsonl`을 추가하면 카메라별 사람·소지품 후보, 상판 변화
 영역, 두 시점의 판정이 기록됩니다. 각 실행에는 새 파일명을 사용합니다.
 
-**카메라 고정 후 보정**할 때는 양쪽에서 보이는 좌석만 지정합니다. 아래 1번은
+**두 영상에서 좌석 ROI를 직접 등록**하려면 양쪽에서 보이는 좌석을 지정합니다. 아래 1번은
 예시 번호입니다. 실제 좌석 번호를 여러 개 공백으로 구분해 넣을 수 있습니다.
 
 ```bash
-python multiview.py calibrate output/reading_room.npz \
+python multiview.py register-seats output/reading_room.npz \
   --serials 948522070995 148522071908 --seats 1
 python multiview.py live output/reading_room.npz \
   --jsonl "output/fusion_$(date +%Y%m%d_%H%M%S).jsonl"
@@ -456,7 +238,7 @@ python multiview.py live output/reading_room.npz \
    그 좌석에 앉은 사람의 몸통과 의자가 들어올 범위를 드래그하고 **Enter**를 누릅니다.
 3. 두 번째 카메라에서도 **같은 실제 좌석과 같은 물리적 꼭짓점 A, B, C, D**를
    같은 순서로 선택합니다. 반대쪽에서 보면 A가 화면의 오른쪽에 있을 수 있습니다.
-   보정은 시리얼 번호에 연결됩니다. 카메라 위치나 구도를 바꾸면 다시 보정합니다.
+   등록한 ROI는 시리얼 번호에 연결됩니다. 카메라 구도가 바뀌면 ROI와 빈 기준 영상을 다시 등록합니다.
 4. 먼저 `live` 창에서 좌석 윤곽과 카메라별 판정을 확인합니다. 실제 앱에 보내려면
    앱의 `/demo`에서 **카메라 API 모드**를 선택하고 아래처럼 서버 주소를 지정합니다.
    비밀번호는 앱에서 설정한 관리자 비밀번호입니다.
@@ -643,6 +425,10 @@ COCO 사전학습 모델은 `person`, `chair`, `backpack`, `handbag`, `suitcase`
 COCO class 73이지만 작은 객체라 실제 도서관 환경에서 성능 검증이 필요합니다.
 
 ## 파일 역할
+
+- [stereo_board.py](stereo_board.py)와 [stereo_points.py](stereo_points.py)는 각각 체커보드와 RGB-D 대응점으로 두 카메라의 외부 파라미터를 계산하고 검증합니다.
+- [stereo_geometry.py](stereo_geometry.py)는 보정값을 읽고 각 카메라의 관측을 공통 좌표계로 변환합니다.
+- [roi_projection.py](roi_projection.py)는 좌석 영역을 반대편 영상에 투영합니다. [multiview.py](multiview.py)는 좌석을 등록하고 [seat_fusion.py](seat_fusion.py)의 두 시점 관측을 앱에 전달합니다.
 
 - `main.py`: CLI 실행과 화면/JSONL 출력
 - `camera.py`: 웹캠, RGB 동영상, 단일/다중 RealSense RGB-D 입력
