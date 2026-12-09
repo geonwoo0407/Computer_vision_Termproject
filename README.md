@@ -255,7 +255,7 @@ export SEAT_ADMIN_PASSWORD='same-password-as-render'
 - 예약 후 아직 한 번도 착석하지 않았다면 이탈 타이머를 시작하지 않습니다. `reservation_used`는 이번 예약의 이용 이력이며 이전 사람의 기록을 새 예약에 적용하지 않습니다.
 - 만료 전 사람이 돌아오면 이탈 타이머와 복귀 알림이 취소됩니다. 이미 반납 대기가 된 뒤에는 관리자에게 상태를 확인하고 요청을 취소하게 합니다. 짐 유무가 바뀌어도 최초 이탈 시각은 유지하며 짐 있음 17/20초, 짐 없음 5/10초 규칙을 다시 적용합니다.
 - 처음부터 사람 없이 놓인 짐은 이용 이력 있는 자리비움으로 단정하지 않습니다. 미예약 소지품 안내 및 owner 연결 예외는 유지하며, 학생의 이용 가능 표시는 짐이 사라졌다는 뜻은 아닙니다.
-- 카메라는 안정화 시간만큼 늦어지지 않도록 `absence_seconds`(현재 연속 이탈 경과 초)를 전송합니다. 부재 중 5초 간격으로 재확인하고 5/10/17/20초 경계에서도 전송합니다. 실제 반영에는 프레임·통신 지연이 있습니다. 입력 간격이 10초를 넘으면 오래된 상태로 반납 대기를 확정하지 않고 복구 후 다시 확인합니다.
+- 카메라 프로그램은 사람이 떠난 시점부터의 경과 시간을 함께 전달합니다. 카메라 연결이 오래 끊기면 기존 상태만으로 반납을 확정하지 않고, 연결이 복구된 뒤 다시 확인합니다.
 - 시연 모드는 지정된 상태가 유지되는 것으로 취급하며 SSE 또는 다음 API 조회에서 만료를 반영합니다. 카메라 모드는 학생 앱이 닫혀 있어도 최신 관측 입력으로 반납 대기에 전환합니다.
 - 예약·정리 변경과 이벤트 이력은 같은 트랜잭션에서 저장합니다. `departure_since`는 이번 이탈 기준 시각이며 `empty_since`/`bag_away_since`는 현재 짐 유무에 따라 이를 참조합니다. `cleanup_empty_since`는 기존 DB 호환을 위해 남겨 두며 자동 정리 완료 타이머로 사용하지 않습니다.
 
@@ -278,37 +278,21 @@ export SEAT_ADMIN_PASSWORD='same-password-as-render'
 6. 2번 '사람·짐 없음': 파랑 + 경고 해제.
 7. 관리자로 미예약 이용 좌석에 예약 권한 부여/해제: 색상 전환 확인.
 
-## 카메라 프로그램용 API
-GET /api/seats, GET /api/live는 좌석별 예약자 이름을 제외한 상태를 반환합니다. 로그인한 학생 자신의 이름은 viewer_name에 담깁니다. 관리자 인증 후 ?view=admin을 사용하면 예약자 이름(owner_name)을 조회합니다. server_time은 Unix 초입니다.
-POST /api/action : JSON 객체. 모든 변경은 SQLite 트랜잭션으로 직렬화합니다.
+## 카메라와 앱 연동
 
-카메라 입력을 쓰려면 `/demo`에서 **카메라 API 모드**로 전환합니다. 이 버튼은 서버가 카메라 입력을 받도록 모드만 바꾸며, 실제 카메라 연결·인식은 `vision/`의 프로세스를 별도로 실행해야 합니다. 관리자 API는 `admin` 계정의 HTTP Basic 인증을 요구합니다.
-```python
-import base64, json, os, urllib.request
+이 부분은 사용자가 API 값을 직접 입력하는 기능이 아닙니다. Jetson의 비전 프로그램이 카메라 영상을 분석한 뒤 좌석 상태를 Render 앱에 자동으로 전달합니다.
 
-payload = {'action':'detect', 'source':'camera', 'seat_id':1,
-           'occupied':True, 'belongings':False}
-token = base64.b64encode(
-    f"admin:{os.environ['SEAT_ADMIN_PASSWORD']}".encode()
-).decode()
-req = urllib.request.Request('https://hello-flask-seat.onrender.com/api/action',
-    data=json.dumps(payload).encode(), headers={
-        'Content-Type':'application/json',
-        'Authorization':'Basic ' + token,
-    })
-with urllib.request.urlopen(req) as response:
-    print(response.read().decode())
-```
-seat_id는 1~288 정수. occupied와 belongings는 반드시 JSON true/false. 선택 필드 absence_seconds는 카메라가 확인한 현재 연속 이탈 경과 초(유한한 0~86400 숫자)입니다. 생략 시 서버 수신 시각부터 셉니다.
-카메라 프로그램에서 순간적인 오검출을 안정화한 결과를 보내야 합니다. 서버는 받은 결과를 즉시 적용합니다. 입력 중단 시 마지막 상태를 유지하고 관리자에 마지막 입력 시각을 표시합니다.
-`belongings`는 해당 좌석에서 감지된 짐의 유무입니다. `multiview.py`의 기본 좌석 관측은 `occupied`/`belongings`를 전송하고, `main.py --track-owners`의 추적 경로는 확정된 Owner ID가 있을 때 아래 선택 필드를 함께 전송합니다.
-owner 추적 결과를 보내는 입력에서는 detect에 선택 필드 occupant_owner_id(착석한 사람의 카메라 owner), belongings_owner_id(짐 소유자의 카메라 owner)를 함께 보냅니다. 두 값은 같은 추적 ID 체계를 사용해야 하며 예약 계정 owner_id와는 별개입니다. 필드 생략은 기존 값 유지, null은 연결 해제입니다. occupied=false면 occupant_owner_id, belongings=false면 belongings_owner_id도 초기화됩니다. 추적 ID가 바뀌거나 연결이 해제되면 감지 여부가 같더라도 새 입력을 보내야 합니다.
-서버는 짐만 있는 좌석의 belongings_owner_id가 다른 occupied 좌석의 occupant_owner_id와 같을 때 belongings_owner_elsewhere=true와 해당 좌석 번호 목록 belongings_owner_seat_ids를 반환합니다. 학생이 예약하려고 누르면 "8번 좌석 이용자의 소지품이 놓여 있습니다."처럼 번호를 안내하고 "그럼에도 예약하겠습니다" 버튼으로 확인받습니다. 원본 owner ID는 학생 API에 공개하지 않습니다. 사람의 실제 신원이나 예약 계정을 추정하지 않습니다.
-belongings_pending_until은 짐만 있는 상태의 첫 수신 시점 + 3초(Unix 초)입니다. 반복 입력/새로고침으로 연장되지 않으며 짐이 사라지거나 사람이 앉으면 초기화됩니다. 학생 및 관리자 화면은 추가 SSE 입력이 없어도 기한에 맞춰 표시를 갱신합니다. 카메라 자체의 감지 안정화 시간은 이 3초와 별도입니다.
-학생 화면은 이용 이력이 없는 짐만 있는 미예약 좌석과 다른 착석자의 소지품으로 연결된 미예약 좌석을 이용 가능 수에 포함합니다. 사용자가 떠나 짐이 남은 자리비움은 이용 중입니다. 반납 대기 및 정리 중에는 이용 가능 수에서 제외하고 새 예약과 자리 이동을 막습니다. 그 외 미예약 사용 중 좌석이나 소지품 좌석은 안내를 확인하고 `confirm_occupied=true`로 예약할 수 있습니다. 예약된 좌석은 다른 학생이 가져갈 수 없습니다. 학생 화면 문구는 실제 occupied/belongings 및 LED 판정을 변경하지 않습니다.
-다른 동작: reserve/return/move(학생), grant/revoke/assign_owner/force_return/cancel_cleanup(관리자), mode(mode:demo 또는 camera), reset(시연 모드만).
-200=성공, 400=잘못된 입력, 404=없는 좌석, 409=예약 충돌/모드 충돌.
-입력 모드는 중복 입력 방지용이며 보안 인증 수단이 아닙니다. 네트워크 지연으로 순서가 뒤바뀌지 않도록 카메라 클라이언트는 요청을 순차 전송하세요.
+1. RealSense 두 대가 같은 좌석을 서로 다른 방향에서 촬영합니다.
+2. Jetson이 사람과 소지품을 검출하고 두 카메라의 결과를 합칩니다.
+3. 확정된 **좌석 번호·사람 유무·소지품 유무**를 Render 서버에 전송합니다.
+4. Flask 서버가 카메라 결과와 예약 정보를 비교해 정상 이용, 미예약 이용, 자리비움, 반납 대기를 결정합니다.
+5. 변경된 결과는 학생·관리자 화면과 LED 브리지에 실시간으로 전달됩니다.
+
+Owner ID가 확인된 경우에는 다른 좌석에 놓인 소지품이 어느 착석자와 연결되는지도 함께 전달합니다. 이 ID는 영상 안에서 동일한 사람과 물건을 연결하기 위한 임시 번호이며 학생의 실제 신원이나 계정 정보가 아닙니다.
+
+운영할 때는 관리자 화면의 `/demo`에서 **카메라 API 모드**를 선택하고, Jetson에 Render와 동일한 `SEAT_ADMIN_PASSWORD`를 설정한 뒤 위의 비전 실행 명령을 사용합니다. 이탈 경과 시간, 재전송, 인증과 같은 세부 처리는 `vision/seat_app.py`가 자동으로 담당합니다.
+
+개발자를 위한 상세 전송 형식은 [비전 모듈 문서](vision/README.md)와 [`vision/seat_app.py`](vision/seat_app.py)에서 확인할 수 있습니다.
 
 ## 테스트
 
@@ -351,7 +335,7 @@ instance/seats.db.secret은 쿠키 서명을 위한 새 파일이며 자동 생�
 - 감지는 마지막 API 입력을 기준으로 판단합니다. 실제 카메라 연결은 별도 카메라 프로그램의 `--app-url` 설정이 필요합니다.
 
 ### 소지품 귀속 정보
-기존 belongings는 **해당 좌석에 귀속되었거나 귀속을 아직 확인해야 하는 짐의 존재**를 뜻합니다. 반납한다고 짐 정보를 없애지 않습니다. detect 입력에 선택적으로 belongings_owner_id(추적 프로그램의 소유자 문자열 ID 또는 null)를 보낼 수 있습니다. 이 ID는 학생 계정 ID와 자동 연결하지 않으며, 짐을 옮기거나 주인을 추론하는 알고리즘도 아닙니다. 사람·짐이 모두 없다는 입력에서만 소지품 소유 정보도 해제합니다. 소유자가 불명확해도 실제 짐 정보는 유지합니다. 학생 표시 및 예약 확인 절차는 위 상태 판정을 따릅니다. 옆자리에 놓인 짐을 소유자의 원래 좌석에 귀속시키는 판단은 외부 카메라 프로그램이 담당합니다.
+카메라가 짐의 소유자를 확인한 경우, 서버는 그 짐이 다른 좌석 이용자와 연결되었는지를 예약 안내에 활용합니다. 소유자를 확인하지 못해도 짐이 있다는 사실은 유지하며, 학생 계정이나 실제 신원과는 연결하지 않습니다. 반납 후에도 현장에 짐이 남아 있다면 관리자가 확인할 수 있도록 소지품 상태를 임의로 삭제하지 않습니다.
 
 ### 반납 시연
 1. 학생 화면에서 1번 예약 → 반납하기 표시 확인.
