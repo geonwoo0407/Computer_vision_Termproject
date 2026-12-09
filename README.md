@@ -14,11 +14,12 @@
 python3 -m venv .venv-linux
 source .venv-linux/bin/activate
 pip install -r requirements.txt
-export SEAT_ADMIN_PASSWORD='개발용 관리자 비밀번호'
+export SEAT_ADMIN_PASSWORD='030407'
 python app.py
 ```
 
 브라우저에서 `http://127.0.0.1:5000`을 엽니다. 학생은 **회원가입**에서 학번, 이름, 비밀번호를 등록하면 바로 로그인됩니다. 이후에는 **로그인**에서 학번으로 같은 계정의 예약을 이용합니다. 비로그인 상태에서도 잔여좌석과 배치도를 볼 수 있습니다.
+과제 로컬 시연의 관리자 로그인은 아이디 `admin`, 비밀번호 `030407`입니다. 이 비밀번호는 제출물 시연에만 사용하고, 공개 Render 배포에서는 반드시 다른 비밀번호를 설정하세요.
 
 ## Render에 시험 배포
 
@@ -50,7 +51,7 @@ VS Code에서 프로젝트 최상위 폴더를 열고 PowerShell에서 실행합
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '관리자 비밀번호' -AsSecureString)).Password
+$env:SEAT_ADMIN_PASSWORD = '030407'
 .\.venv\Scripts\python.exe app.py
 ```
 
@@ -61,7 +62,7 @@ $env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '�
 서버를 시작하기 전에 같은 PowerShell 창에서 다음 명령으로 관리자 비밀번호를 지정합니다. 통합 로그인에서 admin과 지정한 비밀번호로 접속하세요. 관리자용 API를 직접 호출할 때는 HTTPS에서 HTTP Basic 인증을 함께 보냅니다. 아래 카메라 입력 예제에도 인증이 필요합니다.
 
 ```powershell
-$env:SEAT_ADMIN_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host '관리자 비밀번호' -AsSecureString)).Password
+$env:SEAT_ADMIN_PASSWORD = '030407'
 ```
 
 기존 서버를 중지하고 instance 폴더를 백업한 뒤 실행하면 예약 이력(reservations)과 요청 결과(receipts) 테이블이 자동 생성됩니다. 기존 활성 좌석은 그대로 가져오며 알 수 없는 과거 생성·변경 시각은 비워 둡니다. 운영 환경은 지속 저장되는 DB와 같은 서명 키 파일을 사용하고 HTTPS와 SSE 스트리밍을 지원해야 합니다. 같은 학생 계정으로 로그인하면 다른 기기에서도 본인 예약을 확인할 수 있습니다.
