@@ -120,10 +120,15 @@ def single_view_state(observation):
 class SeatFusion:
     """Stabilize fresh single views or pairs of views."""
 
-    def __init__(self, serials):
+    def __init__(self, serials, *, combine_views=combine, max_age=MAX_SAMPLE_GAP, max_gap=MAX_SAMPLE_GAP,
+                 person_present=lambda view: view.person):
         if len(serials) not in (1, 2) or len(set(serials)) != len(serials):
             raise ValueError("Select one or two distinct camera serials.")
         self.serials = tuple(serials)
+        self.combine_views = combine_views
+        self.max_age = max_age
+        self.max_gap = max_gap
+        self.person_present = person_present
         self.frames = {}
         self.last_seen = {}
         self.streaks = {}
@@ -133,30 +138,30 @@ class SeatFusion:
     def update(self, serial, captured, views, now):
         if serial not in self.serials:
             raise ValueError("Unexpected camera for this calibration.")
-        if not math.isfinite(captured) or not 0 <= now-captured <= MAX_SAMPLE_GAP:
+        if not math.isfinite(captured) or not 0 <= now-captured <= self.max_age:
             return {}
         if captured <= self.last_seen.get(serial, -math.inf):
             return {}
         self.last_seen[serial] = captured
         if len(self.serials) == 1:
             states = {seat: single_view_state(view) for seat, view in views.items()}
-            return self._stabilize(captured, states, {seat: view.person for seat, view in views.items()})
+            return self._stabilize(captured, states, {seat: self.person_present(view) for seat, view in views.items()})
 
         self.frames[serial] = (captured, views)
         if len(self.frames) < 2:
             return {}
         first, second = (self.frames[key] for key in self.serials)
-        if abs(first[0]-second[0]) > MAX_PAIR_SKEW or now-min(first[0], second[0]) > MAX_SAMPLE_GAP:
+        if abs(first[0]-second[0]) > MAX_PAIR_SKEW or now-min(first[0], second[0]) > self.max_age:
             older = min(self.frames, key=lambda key: self.frames[key][0])
             del self.frames[older]
             return {}
         self.frames.clear()
         stamp = max(first[0], second[0])
-        states = {seat: combine(first[1][seat], second[1][seat])
+        states = {seat: self.combine_views(first[1][seat], second[1][seat])
                   for seat in first[1].keys() & second[1].keys()}
         people = {}
         for seat in states:
-            pair = (first[1][seat].person, second[1][seat].person)
+            pair = tuple(self.person_present(view[1][seat]) for view in (first, second))
             people[seat] = True if True in pair else False if pair == (False, False) else None
         return self._stabilize(stamp, states, people)
 
@@ -168,7 +173,7 @@ class SeatFusion:
                 self.absence_since.pop(seat, None)
                 self.absence_last.pop(seat, None)
             else:
-                if seat not in self.absence_since or stamp-self.absence_last[seat] > MAX_SAMPLE_GAP:
+                if seat not in self.absence_since or stamp - self.absence_last[seat] > self.max_gap:
                     self.absence_since[seat] = stamp
                 self.absence_last[seat] = stamp
             if state is None:
@@ -176,7 +181,7 @@ class SeatFusion:
                 result[seat] = ("uncertain", None)
                 continue
             previous, start, last, count = self.streaks.get(seat, (None, stamp, stamp, 0))
-            if previous != state or stamp-last > MAX_SAMPLE_GAP:
+            if previous != state or stamp-last > self.max_gap:
                 start, count = stamp, 0
             self.streaks[seat] = (state, start, stamp, count+1)
             delay = PRESENCE_SECONDS if any(state) else EMPTY_SECONDS

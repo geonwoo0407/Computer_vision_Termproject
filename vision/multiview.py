@@ -1,19 +1,14 @@
-"""Register seat regions in one or two fixed camera views and send observations to SeatSense."""
+"""Calibrate one or two fixed RGB cameras and feed observations to SeatSense."""
 
 import argparse
-import base64
-from contextlib import closing
 from dataclasses import asdict
-import http.client
 from itertools import islice
 import json
-import os
 from pathlib import Path
 import sys
-import textwrap
 import time
+import textwrap
 import warnings
-from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -22,13 +17,16 @@ from camera import InputSourceError, MultiRealSenseSource, RealSenseSource
 from desk import REFERENCE_SAMPLES, sampled_frames
 from detector import DetectorDependencyError, VisionDetector
 from main import DEFAULT_CONFIG_PATH, load_config, show_camera_window
-from seat_fusion import MAX_SAMPLE_GAP, PATCH_CORNERS, SeatFusion, SeatView, observe_view
+from run_log import open_run_log
+from seat_app import SeatApp
+from seat_roi import read_views
+from seat_fusion import PATCH_CORNERS, SeatFusion, SeatView, observe_view
 from stereo_geometry import load_calibration
 from roi_projection import project_chair, project_table
 from stereo_points import collect_burst
 
 
-def select_table(window, frozen, seat):
+def select_table(window, frozen, seat, region=""):
     points = []
 
     def click(event, x, y, flags, userdata):
@@ -38,7 +36,7 @@ def select_table(window, frozen, seat):
     cv2.setMouseCallback(window, click)
     while True:
         preview = frozen.copy()
-        cv2.putText(preview, f"Seat {seat}: click A B C D | Enter: accept | R: redo | Q: quit",
+        cv2.putText(preview, f"Seat {seat}{region}: click A B C D | Enter: accept | R: redo | Q: quit",
                     (5, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (20, 230, 230), 2)
         for label, point in zip("ABCD", points):
             cv2.putText(preview, label, point, cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
@@ -50,7 +48,13 @@ def select_table(window, frozen, seat):
             return points
         if key == ord("r"):
             points.clear()
-        if key in (ord("q"), 27):
+        if key in (ord("q"), ord("Q"), 27):
+            raise KeyboardInterrupt
+        try:
+            visible = cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE)
+        except cv2.error:
+            raise KeyboardInterrupt from None
+        if visible == 0:
             raise KeyboardInterrupt
 
 
@@ -187,7 +191,7 @@ def calibrate_projected(args, config, stereo):
 
 def calibrate(args):
     if args.file.exists():
-        raise ValueError("Seat ROI file already exists. Choose a new filename.")
+        raise ValueError("Calibration file already exists. Choose a new filename.")
     if len(args.serials) not in (1, 2) or len(set(args.serials)) != len(args.serials):
         raise ValueError("Select one or two distinct RealSense serials.")
     if len(set(args.seats)) != len(args.seats):
@@ -256,94 +260,7 @@ def calibrate(args):
     args.file.parent.mkdir(parents=True, exist_ok=True)
     with args.file.open("xb") as output:
         np.savez_compressed(output, views=json.dumps(views), **images)
-    print(f"Saved seat ROIs for {args.seats} to {args.file}")
-
-
-def read_views(path):
-    with np.load(path, allow_pickle=False) as archive:
-        layout = json.loads(str(archive["views"]))
-        if len(layout) not in (1, 2):
-            raise ValueError("Expected one or two calibrated cameras.")
-        views = {}
-        for index, camera in enumerate(layout):
-            if camera["serial"] in views:
-                raise ValueError("Calibrated camera serials must be distinct.")
-            reference = archive[f"reference_{index}"]
-            views[camera["serial"]] = {
-                int(seat): SeatView(reference, spec["table"], spec["chair"])
-                for seat, spec in camera["seats"].items()
-            }
-    seat_ids = next(iter(views.values())).keys()
-    if not seat_ids or any(not 1 <= seat <= 288 for seat in seat_ids):
-        raise ValueError("Select at least one SeatSense seat in 1..288.")
-    if any(seats.keys() != seat_ids for seats in views.values()):
-        raise ValueError("Both cameras must cover the same selected SeatSense seats.")
-    return views
-
-
-EMPTY_REFRESH_SECONDS = 5.0
-
-
-class SeatApp:
-    def __init__(self, url):
-        address = urlsplit(url)
-        if (not address.hostname or address.username or address.password or address.query
-                or address.fragment or address.path not in ("", "/")):
-            raise ValueError("--app-url must be the SeatSense server's base URL.")
-        if address.scheme == "https":
-            self.connection = http.client.HTTPSConnection
-        elif address.scheme == "http" and address.hostname in ("localhost", "127.0.0.1", "::1"):
-            self.connection = http.client.HTTPConnection
-        else:
-            raise ValueError("Use HTTPS for a remote SeatSense server or HTTP on localhost.")
-        self.host, self.port = address.hostname, address.port
-        password = os.getenv("SEAT_ADMIN_PASSWORD")
-        if not password:
-            raise ValueError("Set SEAT_ADMIN_PASSWORD to the app's configured admin password.")
-        token = base64.b64encode(f"admin:{password}".encode()).decode()
-        self.headers = {"Content-Type": "application/json", "Authorization": "Basic " + token}
-        self.delivered = {}
-        self.delivered_at = {}
-        self.retry_at = 0.0
-
-    def send(self, seat, state, captured, absence_started=None):
-        now = time.monotonic()
-        if now < self.retry_at or not 0 <= now-captured <= MAX_SAMPLE_GAP:
-            return
-        unchanged = self.delivered.get(seat) == state
-        deadline_due = absence_started is not None and any(
-            self.delivered_at.get(seat, -float('inf')) < absence_started + seconds <= now
-            for seconds in (5, 10, 17, 20))
-        if unchanged and not deadline_due and (state[0] or
-                          now - self.delivered_at[seat] < EMPTY_REFRESH_SECONDS):
-            return
-        payload = dict(action="detect", source="camera", seat_id=seat,
-                       occupied=state[0], belongings=state[1])
-        if absence_started is not None and not state[0]:
-            payload['absence_seconds'] = min(86400, max(0, now - absence_started))
-        try:
-            with closing(self.connection(self.host, self.port, timeout=2)) as client:
-                client.request("POST", "/api/action", json.dumps(payload), self.headers)
-                response = client.getresponse()
-                status = response.status
-                response.read()
-            if status == 403:
-                raise ValueError("SeatSense rejected admin authentication. Check SEAT_ADMIN_PASSWORD.")
-            if status == 409:
-                raise ValueError("In SeatSense /demo select 카메라 API 모드, then start again.")
-            if 400 <= status < 500:
-                raise ValueError(f"SeatSense rejected seat {seat} with HTTP {status}.")
-            if status != 200:
-                raise OSError(f"SeatSense HTTP {status}")
-        except (OSError, http.client.HTTPException) as exc:
-            self.delivered.pop(seat, None)
-            self.retry_at = time.monotonic() + 2
-            print(f"Camera update pending ({exc}); retrying fresh observations.", file=sys.stderr)
-            return
-        self.delivered[seat] = state
-        self.delivered_at[seat] = now
-        if not unchanged:
-            print(f"SeatSense updated seat {seat}", flush=True)
+    print(f"Saved calibration for {args.seats} to {args.file}")
 
 
 def report(results, last, app, captured, absence_since=None):
@@ -356,13 +273,15 @@ def report(results, last, app, captured, absence_since=None):
             app.send(seat, state, captured, (absence_since or {}).get(seat))
 
 
-def record_observation(log, serial, stamp, observations, results):
+def record_observation(log, serial, stamp, observations, results, *, detector_frame=None):
     if log is not None:
         row = {"serial": serial, "capture_monotonic_s": stamp,
                "observations": {seat: asdict(obs) for seat, obs in observations.items()},
                "fusion": {seat: {"status": status, "occupied": state[0] if state else None,
                                  "belongings": state[1] if state else None}
                           for seat, (status, state) in results.items()}}
+        if detector_frame is not None:
+            row["detector_frame"] = detector_frame
         print(json.dumps(row), file=log, flush=True)
 
 
@@ -378,10 +297,8 @@ def live(args, app, log):
                               compiled_nms=config.get("compiled_nms", False))
     windows, last = {}, {}
     previous_frames, camera_fps = {}, {}
-    processed = 0
-    measured = 0
+    processed, measured, predict_ms = 0, 0, 0.0
     measured_start = None
-    predict_ms = 0.0
     stream_options = dict(width=config["realsense_width"], height=config["realsense_height"],
                           fps=config["realsense_fps"], include_depth=False)
     if single_camera:
@@ -392,53 +309,50 @@ def live(args, app, log):
     with source as cameras:
         for packet in cameras.frames():
             serial, captured = packet.serial_number, packet.received_monotonic
-            detected = detector.process_frame(packet.frame, packet.camera_id, packet.timestamp)
+            detected = detector.process_packet(packet)
             seats = views[serial]
             observations = observe_view(packet.frame, seats, detected["detections"])
             results = fusion.update(serial, captured, observations, time.monotonic())
-            record_observation(log, serial, captured, observations, results)
+            record_observation(log, serial, captured, observations, results, detector_frame=detected)
             report(results, last, app, captured, fusion.absence_since)
             now = time.perf_counter()
             if serial in previous_frames:
-                instant_fps = 1.0 / max(now - previous_frames[serial], 1e-9)
-                camera_fps[serial] = 0.9 * camera_fps.get(serial, instant_fps) + 0.1 * instant_fps
+                instant_fps = 1.0 / max(now-previous_frames[serial], 1e-9)
+                camera_fps[serial] = .9*camera_fps.get(serial, instant_fps) + .1*instant_fps
             previous_frames[serial] = now
             if not args.no_display:
                 preview = detector.draw_detections(packet.frame, detected, camera_fps.get(serial, 0.0))
-                # Both views still contribute observations; only the first shows seat overlays.
-                if serial == serials[0]:
-                    for seat, view in seats.items():
-                        polygon = view.corners.astype(np.int32)
-                        cv2.polylines(preview, [polygon], True, (0, 210, 240), 2)
-                        x, y, w, h = view.chair_region
-                        cv2.rectangle(preview, (x, y), (x+w, y+h), (200, 160, 30), 1)
-                        label = f"{seat} {observations[seat].table}"
-                        if single_camera:
-                            status, state = results.get(seat, ("waiting", None))
-                            person = "" if state is None else (" person" if state[0] else " no person")
-                            label = f"Seat {seat}:{person} ({status})"
-                        cv2.putText(preview, label, tuple(polygon[0]),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 210, 240), 2)
+                for seat, view in seats.items():
+                    polygon = view.corners.astype(np.int32)
+                    cv2.polylines(preview, [polygon], True, (0, 210, 240), 2)
+                    x, y, w, h = view.chair_region
+                    cv2.rectangle(preview, (x, y), (x+w, y+h), (200, 160, 30), 1)
+                    label = f"{seat} {observations[seat].table}"
+                    if single_camera:
+                        status, state = results.get(seat, ("waiting", None))
+                        person = "" if state is None else (" person" if state[0] else " no person")
+                        label = f"Seat {seat}:{person} ({status})"
+                    cv2.putText(preview, label, tuple(polygon[0]),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 210, 240), 2)
                 show_camera_window(title, packet.camera_id, preview, windows)
                 if cv2.waitKey(1) & 255 in (27, ord("q")):
                     break
             processed += 1
-            # Exclude model startup and the first camera frames from throughput statistics.
+            # Exclude model startup from the throughput measurement.
             if processed == 10:
                 measured_start = time.perf_counter()
             elif processed > 10:
                 measured += 1
-                predict_ms += detected["processing_time_ms"]
+                predict_ms += detected['processing_time_ms']
                 if args.profile and measured % 100 == 0:
-                    elapsed = time.perf_counter() - measured_start
-                    print(f"Pipeline: {measured / elapsed:.2f} FPS | "
-                          f"YOLO mean: {predict_ms / measured:.2f} ms", flush=True)
+                    elapsed = time.perf_counter()-measured_start
+                    print(f'Pipeline: {measured/elapsed:.2f} FPS | YOLO mean: {predict_ms/measured:.2f} ms', flush=True)
             if args.max_frames is not None and processed >= args.max_frames:
                 break
         if args.profile and measured:
-            elapsed = time.perf_counter() - measured_start
-            print(f"Pipeline final: {measured / elapsed:.2f} FPS | "
-                  f"YOLO mean: {predict_ms / measured:.2f} ms | frames={measured}", flush=True)
+            elapsed = time.perf_counter()-measured_start
+            print(f'Pipeline final: {measured/elapsed:.2f} FPS | '
+                  f'YOLO mean: {predict_ms/measured:.2f} ms | frames={measured}', flush=True)
 
 
 def demo(args, app, log):
@@ -490,24 +404,22 @@ def seat_number(text):
 def positive_int(text):
     value = int(text)
     if value < 1:
-        raise argparse.ArgumentTypeError("Expected a positive integer.")
+        raise argparse.ArgumentTypeError('Use a positive integer.')
     return value
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    setup = modes.add_parser("register-seats", aliases=["calibrate"],
-                             help="Capture empty reference images and register each seat's regions")
-    setup.set_defaults(mode="register-seats")
+    setup = modes.add_parser("register-seats", aliases=["calibrate"], help="Register seats in both camera views")
+    setup.set_defaults(mode="calibrate")
+    setup.add_argument("--auto-project", action="store_true", help="Project the first camera ROI into the second camera")
     setup.add_argument("file", type=Path)
     setup.add_argument("--serials", nargs="+", required=True, help="One or two RealSense serials")
     setup.add_argument("--seats", nargs="+", type=seat_number, required=True)
-    setup.add_argument("--stereo", type=Path, help="Stereo calibration JSON for ROI projection or epipolar checks")
-    setup.add_argument("--auto-project", action="store_true",
-                       help="Select ROIs only in the first camera; project table and estimate chair ROI in the second")
+    setup.add_argument("--stereo", type=Path, help="Check selected A/B/C/D points against saved epipolar geometry")
     setup.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
-    capture = modes.add_parser("live", help="Observe registered seats using RGB frames")
+    capture = modes.add_parser("live", help="Start the calibrated RGB pipeline")
     capture.add_argument("file", type=Path)
     capture.add_argument("--config", default=str(DEFAULT_CONFIG_PATH))
     capture.add_argument("--no-display", action="store_true")
@@ -517,17 +429,15 @@ def main():
     simulation.add_argument("--seat", type=seat_number, default=1)
     for command in (capture, simulation):
         command.add_argument("--app-url", help="SeatSense base URL; omit to print observations locally")
-        command.add_argument("--jsonl", type=Path, help="Write camera evidence and seat decisions to a new file")
+        command.add_argument("--jsonl", type=Path, help="Set the observation log path (default: a new file under output/logs/)")
     args = parser.parse_args()
     log = None
     try:
-        if args.mode == "register-seats":
+        if args.mode == "calibrate":
             calibrate(args)
         else:
             app = SeatApp(args.app_url) if args.app_url else None
-            if args.jsonl:
-                args.jsonl.parent.mkdir(parents=True, exist_ok=True)
-                log = args.jsonl.open("x", encoding="utf-8")
+            log = open_run_log(f"multiview_{args.mode}", args.jsonl)
             if args.mode == "demo":
                 demo(args, app, log)
             else:
@@ -540,7 +450,7 @@ def main():
     finally:
         if log is not None:
             log.close()
-        if args.mode == "register-seats" or (args.mode == "live" and not args.no_display):
+        if args.mode == "calibrate" or (args.mode == "live" and not args.no_display):
             cv2.destroyAllWindows()
     return 0
 

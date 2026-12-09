@@ -284,6 +284,10 @@ for (const [fields, studentLabel, adminLabel] of [
   context.role = 'admin';
   vm.runInContext('drawMap()', context);
   assert.equal(desk.children[1].text, adminLabel);
+  if (fields.occupied && !fields.reserved) {
+    assert.equal(desk.dataset.adminState, 'unreserved-use');
+    assert.ok(!desk.children.some(child => /예약자 미/.test(child.text || '')));
+  }
 }
 // The administrator confirms cleanup using the real detail-panel button.
 loadFunction('static/app.js', 'drawDetail', 'seatCounts');

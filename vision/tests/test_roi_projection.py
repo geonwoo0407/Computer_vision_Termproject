@@ -110,6 +110,13 @@ class ProjectionTests(unittest.TestCase):
             self.assertEqual(set(views['rear']), {22})
             expected, _ = project_table(self.cal, 'front', 'rear', self.table, self.depth)
             np.testing.assert_allclose(views['rear'][22].corners, expected, atol=1e-4)
+            from seat_roi import registered_view_rois
+            layouts = registered_view_rois(path)
+            target = layouts["rear"].seats[0]
+            np.testing.assert_allclose(target["desk"], expected, atol=1e-4)
+            self.assertEqual(target["seat_id"], "22")
+            x, y, w, h = views["rear"][22].chair_region
+            np.testing.assert_allclose(target["polygon"], [[x,y],[x+w,y],[x+w,y+h],[x,y+h]])
             with np.load(path, allow_pickle=False) as archive:
                 metadata = json.loads(str(archive['projection_metadata']))
                 self.assertEqual(metadata['depth_offsets_m']['rear'], .107)

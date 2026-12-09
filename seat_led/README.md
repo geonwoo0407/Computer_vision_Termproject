@@ -1,6 +1,6 @@
 # SeatSense Jetson·ESP32 좌석 LED
 
-RealSense 두 대의 RGB 영상은 `vision/multiview.py`와
+RealSense 두 대의 RGB 영상은 기존 `vision/multiview.py`와
 `seat_fusion.py`로 처리합니다. 영상 프로그램은 좌석별로 안정화된 관측을
 `POST /api/action`에 보냅니다. Flask가 점유와 예약 상태를 관리하고, Jetson의
 LED 프로그램은 `GET /api/live`에서 받은 최종 상태에 맞춰 ESP32에 명령을 보냅니다.
@@ -136,21 +136,71 @@ export SEAT_ADMIN_PASSWORD
 `multiview.py`가 지원하는 HTTPS 앱 주소를 사용합니다. BLE 브리지는 읽기 전용
 `/api/live`에 접속합니다.
 
-**터미널 2에서 좌석 관측을 앱에 연결합니다.**
+**터미널 2에서 카메라 환경을 준비하고 2D 좌석 영역을 등록합니다.**
 
-먼저 두 카메라의 보정과 검증을 마치고, 양쪽에서 보이는 좌석을 앱과 같은 번호로 등록합니다. 아래 명령은 그때 만든 `vision/output/reading_room/seats.npz`를 사용합니다. 다른 세션에 등록했다면 해당 NPZ 경로를 넣으세요. [카메라 보정과 좌석 ROI 등록](../vision/CALIBRATION.md)
-
-Jetson용 비전 환경을 준비한 뒤 프로젝트 루트에서 실행합니다. [Jetson 환경 설정](../vision/README.md#jetson에서-tensorrt로-실행)
+JetPack에 맞는 NVIDIA PyTorch, 호환 torchvision, RealSense Python 바인딩을 먼저
+준비합니다. 예를 들어 JetPack 6.x에서는 RealSense의 Python 3.10 휠을 사용합니다.
+시스템 Python에 JetPack용 패키지를 설치한 경우 다음처럼 `--system-site-packages`로
+재사용합니다. [NVIDIA Jetson PyTorch 설치](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/index.html) · [RealSense Jetson 휠](https://pypi.org/project/pyrealsense2/)
 
 ```bash
+cat /etc/nv_tegra_release
+python3 --version
 cd vision
+python3 -m venv --system-site-packages .venv-linux
+.venv-linux/bin/python -c 'import torch, torchvision; print(torch.__version__, torch.cuda.is_available())'
+.venv-linux/bin/python -m pip install -r requirements.txt
+.venv-linux/bin/python main.py --list-cameras
+
+read -rp '첫 번째 RealSense 시리얼: ' CAM1
+read -rp '두 번째 RealSense 시리얼: ' CAM2
+.venv-linux/bin/python multiview.py calibrate output/library_2d.npz --serials "$CAM1" "$CAM2" --seats 7 8
+```
+
+위 좌석 번호 7과 8은 예시입니다. 양쪽에서 같은 책상과 의자가 보이게 카메라를
+고정하고, 빈 상판 상태에서 **F**를 누릅니다. 각 좌석의 상판 꼭짓점 A·B·C·D를
+둘레 순서로 찍고 Enter, 의자와 착석한 몸통이 들어갈 영역을 드래그하고 Enter를
+누릅니다. 두 번째 카메라 화면에서도 같은 물리적 꼭짓점 순서와 좌석 번호를
+사용합니다. `--stereo`를 생략하면 체커보드 JSON 검사를 건너뜁니다. 저장된
+`.npz`에 시리얼, 2D 영역, 빈 상판 기준 영상이 들어갑니다. 영상 설정이나
+카메라 구도를 바꾸면 다시 등록합니다. [기존 2D 등록 안내](../vision/README.md)
+
+같은 터미널에서 카메라 live를 실행합니다. `config.json`의 장치 기본값은
+CPU입니다. CUDA 사용 가능 여부를 확인한 Jetson은 별도 설정 복사본에서
+`"device": "0"`을 지정하고 `--config`에 그 파일을 넘길 수 있습니다.
+
+```bash
 read -rsp '앱에서 사용한 관리자 비밀번호: ' SEAT_ADMIN_PASSWORD; echo
 export SEAT_ADMIN_PASSWORD
-./run_jetson.sh multiview live output/reading_room/seats.npz --app-url http://127.0.0.1:5000
+.venv-linux/bin/python multiview.py live output/library_2d.npz --app-url http://127.0.0.1:5000
 ```
 
 GUI가 없는 Jetson에서는 2D 영역을 GUI 환경에서 등록한 뒤 같은 영상 설정과
 시리얼로 `live --no-display`를 실행할 수 있습니다.
+
+### 두 RealSense의 추적 결과를 앱에 보내기
+
+추적 ID도 보려면 터미널 2에서 `multiview.py` 대신 아래 명령을 실행합니다.
+프로젝트 루트에서 이 명령을 실행하고 Flask와 같은 관리자 비밀번호와 두 시리얼을 입력합니다.
+
+```bash
+read -rsp '앱에서 사용한 관리자 비밀번호: ' SEAT_ADMIN_PASSWORD
+echo
+export SEAT_ADMIN_PASSWORD
+read -rp '첫 번째 RealSense 시리얼: ' CAM1
+read -rp '두 번째 RealSense 시리얼: ' CAM2
+cd vision
+OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ../.venv-linux/bin/python main.py \
+  --input-type realsense --track-owners --serials "$CAM1" "$CAM2" \
+  --setup-seats 7 --save-seat-rois "output/roi_$(date +%Y%m%d_%H%M%S)" \
+  --app-url http://127.0.0.1:5000
+```
+
+`f`로 화면을 고정한 뒤 양쪽 화면에서 같은 자리의 아랫몸통 영역과 책상 상판을
+등록합니다. **Start tracking**을 누르면 앱 7번에 착석과 짐 관측이 전송됩니다.
+추적 ID가 남아 있어도 사람이 자리에서 떠나고 짐만 남으면 착석 해제를 보냅니다.
+체커보드 보정 파일 없이 실행할 수 있으며 프레임 로그의 `app_seat_fusion`에서
+좌석 판정을 확인할 수 있습니다.
 
 **터미널 3에서 프로젝트 루트로 이동해 먼저 dry-run을 실행합니다.**
 
@@ -189,7 +239,7 @@ SSE가 끊기면 최신 스냅샷을 다시 받을 때까지 새 명령을 보�
 
 ```bash
 # vision 폴더에서, 앱 관리자 비밀번호가 설정된 터미널
-./run_jetson.sh multiview demo --seat 7 --app-url http://127.0.0.1:5000
+.venv-linux/bin/python multiview.py demo --seat 7 --app-url http://127.0.0.1:5000
 ```
 
 ### BLE 명령 규격

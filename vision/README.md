@@ -2,12 +2,22 @@
 
 도서관 좌석 관측을 위한 RGB-D Vision 모듈입니다. RGB 영상과 RealSense
 RGB-D 입력, YOLO 객체 검출, 객체별 거리/카메라 좌표, 좌석 ROI 후보,
-바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. Tracking ID,
-사람-소지품 소유 관계, 최종 좌석 상태는 이 모듈에서 결정하지 않습니다.
+바운딩 박스와 FPS 표시, JSONL 출력까지 구현되어 있습니다. 사람 추적과 소지품 소유자 후보를 계산하고, 앱에서 예약 정보와 함께 좌석 상태를 판단합니다.
 
 두 카메라를 설치하면 **스테레오 보정 → 오차 검증 → 좌석 ROI 등록 → 실시간 관측** 순서로 진행합니다. 보정값은 `stereo.json`, 좌석 영역과 빈 좌석 기준 영상은 `seats.npz`에 저장합니다. [현장 캘리브레이션 절차](CALIBRATION.md)
 
 실시간 관측을 Flask 앱과 ESP32 LED에 연결하는 방법은 [좌석 LED 안내](../seat_led/README.md)에 있습니다.
+
+## 사람 ID와 두 카메라의 좌석 추적
+
+`--track-owners`는 YOLO로 사람과 소지품을 검출하고, 사람 박스에서 OSNet 외형 특징을 추출해 추적합니다. 좌석 번호와 사람 ID는 별개입니다. 새 사람이 같은 자리에 앉으면 점유는 관측할 수 있고, 이전 사람의 ID를 복구하려면 여러 프레임에서 외형이 일치해야 합니다. 가림이나 유사한 복장으로 구별하기 어려운 동안 ID가 미확정으로 표시될 수 있습니다. 모델은 저장소에 포함돼 있습니다. [모델 정보](models/README.md)
+
+두 카메라의 등록 결과가 `output/reading_room/seats.npz`에 있으면 아래 명령으로 시작합니다. 프로그램이 파일에서 카메라 시리얼, 좌석 번호, 책상 꼭짓점과 착석 영역을 읽습니다.
+
+```bash
+python main.py --track-owners --registered-seat-map output/reading_room/seats.npz
+```
+
 
 ## Jetson에서 TensorRT로 실행
 

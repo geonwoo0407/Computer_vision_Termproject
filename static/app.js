@@ -177,7 +177,7 @@ function drawMap() {
     desk.setAttribute('aria-pressed', String(selected === s.id));
     desk.replaceChildren(element('strong', String(s.id).padStart(2,'0')),
       element('span', seatLabel(s)));
-    if (role === 'admin' && (s.reserved || s.occupied)) {
+    if (role === 'admin' && s.reserved) {
       desk.append(element('small', s.owner_name || '예약자 미확인', 'owner-name'));
     }
     if (role !== 'student' && s.away) {

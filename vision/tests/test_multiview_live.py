@@ -20,7 +20,7 @@ class LiveSmokeTests(unittest.TestCase):
         source.__enter__.return_value = source
         source.frames.return_value = iter(packets)
         detector = MagicMock()
-        detector.process_frame.return_value = {"detections": [], "processing_time_ms": 5.0}
+        detector.process_packet.return_value = {"detections": [], "processing_time_ms": 5.0}
         fusion = MagicMock()
         config = {"model": "model.engine", "confidence": 0.35, "image_size": 640,
                   "device": "0", "target_classes": ["person"], "realsense_width": 640,
@@ -37,7 +37,7 @@ class LiveSmokeTests(unittest.TestCase):
               patch.object(multiview, "report") as report,
               contextlib.redirect_stdout(io.StringIO()) as output):
             multiview.live(args, None, None)
-        self.assertEqual(detector.process_frame.call_count, 12)
+        self.assertEqual(detector.process_packet.call_count, 12)
         self.assertEqual(fusion.update.call_count, 12)
         self.assertEqual(report.call_count, 12)
         self.assertEqual(fusion.update.call_args.args[:3], ("front", 11.0, observations))

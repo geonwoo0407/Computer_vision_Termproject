@@ -68,10 +68,10 @@ python multiview.py register-seats "$run_dir/seats.npz" \
 ## 5. 실시간 관측
 
 ```bash
-python multiview.py live "$run_dir/seats.npz" --profile
+python main.py --track-owners --registered-seat-map "$run_dir/seats.npz"
 ```
 
-실시간 루프는 등록된 좌석 번호, 두 영상의 ROI와 빈 좌석 기준 영상을 읽어 RGB로 관측합니다. 각 좌석에 한 번씩 앉아 해당 좌석 번호의 관측이 바뀌는지 확인합니다. 앱 전송 시 같은 명령에 `--app-url http://127.0.0.1:5000`을 추가합니다. [앱 인증과 LED 연결](../seat_led/README.md)
+두 시점의 좌석 번호와 투영된 책상·착석 영역을 읽어 수동 등록과 같은 YOLO·OSNet 사람 추적 및 소지품 연결을 실행합니다. 보정은 등록 때 사용하며, 공통 3D 좌표로도 추적하려면 실행할 때 같은 `--stereo "$run_dir/stereo.json"`을 추가합니다. 각 좌석에 한 번씩 앉아 해당 좌석 번호의 관측이 바뀌는지 확인합니다. 앱 전송 시 같은 명령에 `--app-url http://127.0.0.1:5000`을 추가합니다. [앱 인증과 LED 연결](../seat_led/README.md)
 
 **Jetson**에서는 같은 `vision/` 폴더와 출력 경로에서 아래와 같이 실행합니다. 실행기는 Jetson 가상환경과 `config.jetson.json`을 선택합니다. 위에서 설정한 `run_dir`, `cam1`, `cam2`를 사용합니다.
 
@@ -79,7 +79,7 @@ python multiview.py live "$run_dir/seats.npz" --profile
 ./run_jetson.sh board capture "$run_dir/stereo.json" --serials "$cam1" "$cam2" --inner 15 8 --square-mm 35.5 --pairs 20
 ./run_jetson.sh board validate "$run_dir/stereo.json" --csv "$run_dir/validation.csv"
 ./run_jetson.sh multiview register-seats "$run_dir/seats.npz" --serials "$cam1" "$cam2" --seats 22 23 24 25 26 27 --stereo "$run_dir/stereo.json" --auto-project
-./run_jetson.sh multiview live "$run_dir/seats.npz" --profile
+./run_jetson.sh main --track-owners --registered-seat-map "$run_dir/seats.npz"
 ```
 
 ## 두 영상에서 좌석을 직접 등록하는 경우
