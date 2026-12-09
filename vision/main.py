@@ -17,6 +17,7 @@ from camera import (
     MultiRealSenseSource,
     RealSenseSource,
     VideoSource,
+    depth_options,
     list_realsense_devices,
 )
 from detector import DetectorDependencyError, VisionDetector
@@ -443,15 +444,13 @@ def run(args: argparse.Namespace) -> int:
         ):
             fps = 15
             print("Using 15 FPS for the dual RealSense USB 2 connection.", flush=True)
+        correction = depth_options(config)
         if serials:
             if len(serials) < 2:
                 raise ValueError("--serials requires at least two serial numbers")
-            depth_options = {}
-            if stereo and stereo.metadata.get("depth_offsets_m"):
-                depth_options["depth_offsets_m"] = stereo.metadata["depth_offsets_m"]
             input_source = MultiRealSenseSource(
                 serials=serials,
-                **depth_options,
+                **correction,
                 width=width,
                 height=height,
                 fps=fps,
@@ -461,6 +460,7 @@ def run(args: argparse.Namespace) -> int:
         else:
             input_source = RealSenseSource(
                 serial=serial,
+                **correction,
                 camera_id=camera_id,
                 width=width,
                 height=height,

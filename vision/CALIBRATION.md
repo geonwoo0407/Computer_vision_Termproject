@@ -101,7 +101,49 @@ python multiview.py register-seats "$run_dir/seats_manual.npz" \
 | 재측정 | 0 mm | 624 / 720 | 146.14 mm | 205.64 mm | 803.03 mm |
 | 깊이 보정 적용 | +107 mm | 584 / 600 | 29.94 mm | 31.71 mm | 60.48 mm |
 
-세 행은 서로 다른 촬영에서 얻은 값입니다. `config.jetson.json`은 시리얼 `148522071908`의 유효 깊이에만 0.107 m를 더합니다. 이 값은 동아리방에서 측정한 두 카메라의 상대 차이로 정했습니다. 새 설치에서는 깊이 설정을 확인하고 독립 자세에서 다시 측정합니다. RGB-D 기준점으로 변환을 구한 경우에는 깊이 보정량이 달라지면 변환도 다시 구합니다.
+세 행은 서로 다른 촬영 결과입니다. 첫 측정과 재측정의 원본 CSV로 같은 검증점에서 세 방식을 다시 비교했습니다.
+
+#### 12월 2일 원본 CSV를 사용한 비교
+
+재측정 6개 자세의 유효점 624개 중 33개를 3D 잔차 이상치로 제외하고 591개로 적합했습니다. 첫 측정 3개 자세의 유효점 312개를 검증에 사용했습니다. 두 원본의 미보정 오차는 위 표의 저장값과 일치합니다. [학습 CSV](calibration_results/club_room_2026-12-02/validation_retry_041819.csv) · [검증 CSV](calibration_results/club_room_2026-12-02/validation.csv)
+
+| 카메라 2 보정 | 평균 3D 차이 | 3D RMSE | 최대 3D 차이 | X / Y / Z축 RMSE | 체커보드 코너 재투영 RMSE¹ |
+| --- | ---: | ---: | ---: | --- | ---: |
+| 미보정 | 110.63 mm | 112.25 mm | 160.98 mm | 6.27 / 111.01 / 15.45 mm | 46.61 px |
+| +0.107 m | 30.93 mm | 32.51 mm | 69.83 mm | 2.75 / 19.02 / 26.22 mm | 8.05 px |
+| 선형회귀 | 30.92 mm | 32.53 mm | 70.34 mm | 2.76 / 18.98 / 26.27 mm | 7.92 px |
+
+¹ 카메라 1의 관측 픽셀을 저장된 XYZ와 내부 파라미터로 복원하고, 같은 코너의 카메라 2 측정점을 카메라 1에 투영해 비교했습니다. 두 영상의 좌석 ROI 꼭짓점 실측 자료는 이 CSV에 없습니다.
+
+PC와 Jetson에서 사용하는 카메라 2의 보정식은 `Z보정 = 1.01293401 × Z센서 + 0.08515866`입니다(단위 m). 1.75 m에서 약 107.8 mm를 더합니다. 코너별 학습 깊이는 1.608~1.881 m였지만, 자세별 중앙 깊이는 1.724~1.753 m로 폭이 29 mm였습니다. 아래 재현 명령은 이 좁은 범위에서만 비교하기 위해 최소 거리 폭을 20 mm로 지정합니다. 학습과 검증 파일을 맞바꾸면 기울기는 1.00028로 바뀝니다. 동일 검증점에서 두 보정 방식의 3D RMSE 차이는 약 0.02 mm였습니다. 유효점 수, 축별 편향, 0.1 m 구간별 오차, 파일을 맞바꾼 결과는 보고서에 있습니다. [전체 비교 결과](calibration_results/club_room_2026-12-02/depth_regression_report.json)
+
+```bash
+# vision/에서 12월 2일 실험 재현
+d=calibration_results/club_room_2026-12-02
+python depth_regression.py "$d/stereo.json" \
+  --train "$d/validation_retry_041819.csv" --test "$d/validation.csv" --min-span-m 0.02 --baseline-offset-m 0.107
+```
+
+### 거리별 Depth 보정식
+
+카메라 1을 기준으로 두고 카메라 2에 대해 `Z보정 = a × Z센서 + b`를 추정합니다. `Z센서`는 미보정 광학축 깊이(m)입니다. 두 카메라가 같은 코너를 관측한 행에서 기존 역투영으로 얻은 카메라 2의 광선 `q₂ = P₂ / Z₂`와 카메라 1의 측정점 `P₁`을 사용합니다. 고정된 `R₂→₁, t₂→₁`에서 모든 대응점의 `‖R₂→₁ q₂ (a Z₂ + b) + t₂→₁ − P₁‖²` 합을 최소화합니다. 결과는 두 카메라의 일치도를 나타냅니다.
+
+같은 설치의 기존 검증 CSV가 있으면 바로 사용할 수 있습니다. 새로 촬영할 때는 카메라를 고정하고 위 3절의 `validate`를 두 번 실행해 서로 다른 보드 자세를 각각 `train.csv`, `holdout.csv`에 저장합니다. 카메라 2에서 실제 좌석까지의 가까운 거리, 중간 거리, 먼 거리를 **두 파일 모두**에 포함하세요. 거리마다 위치·기울기도 바꾸세요. 이전 상수 또는 선형 보정으로 수집한 파일은 행에 기록된 계수로 원래 센서 깊이를 복원합니다. 계수 열이 없는 구형 CSV는 미보정으로 읽으므로 촬영 당시 설정이 미보정이었음을 확인하고 사용하세요. 이전 파일에 시리얼이 없으면 같은 설치·순서의 `stereo.json`인지 직접 확인하세요.
+
+```bash
+# vision/에서 실행. run_dir은 해당 설치의 stereo.json과 원본 검증 CSV가 있는 폴더입니다.
+python depth_regression.py "$run_dir/stereo.json" \
+  --train "$run_dir/train.csv" --test "$run_dir/holdout.csv" \
+  --config config.jetson.json --save-config "$run_dir/config.linear.json"
+```
+
+- `--test`를 생략하면 카메라 2 거리순으로 촬영 자세를 정렬한 뒤 세 자세마다 한 자세를 검증용으로 남깁니다(최소 네 자세). 같은 프레임의 코너는 항상 한 그룹에 속합니다. 학습 자세의 중앙 깊이 간 차이는 기본 0.20 m 이상이어야 하며 `--min-span-m`으로 설정합니다.
+- 유효한 양쪽 측정만 사용합니다. 학습용 광선에서 구한 쌍별 기울기의 중앙값으로 시작해 3D 잔차가 `중앙값 + max(3 mm, 3.5 × 1.4826 × MAD)`를 넘는 점을 제외하고 최소제곱법으로 최종 계수를 구합니다. 검증에는 이 이상치 필터를 적용하지 않습니다.
+- 출력 JSON에서 유효점 수, 실제 학습에 쓴 점 수, 검증 평균·최대·RMSE, XYZ별 부호 있는 평균 오차와 RMSE, 센서 거리 0.1 m 구간별 분포를 확인합니다. 기본 비교 대상은 미보정과 선형식입니다. 이전 실험을 재현할 때는 `--baseline-offset-m`에 당시 상수를 지정하면 같은 검증점에서 세 방법을 비교합니다. 선형식에서 깊이가 0 이하가 된 검증점이 있는지도 `test_valid`와 `test_positive_all_modes`로 확인하세요. 카메라 2의 3D 점을 카메라 1로 투영해 코너/마커의 픽셀 RMSE도 출력합니다. 비교에 사용한 카메라 1 픽셀의 출처는 `reference` 필드에 기록합니다. 원본 관측 픽셀이 있으면 그 값을 사용하고, 이전 CSV에서는 카메라 1의 XYZ로 픽셀을 복원합니다. ROI 다각형의 실측 오차를 평가하려면 양쪽 영상에서 같은 ROI 꼭짓점을 독립적으로 표시한 자료가 필요합니다.
+- PC와 Jetson 기본 모드 `linear`는 `realsense_depth_linear`에 저장된 시리얼별 `a, b`를 사용합니다. 미보정 측정에는 `realsense_depth_mode`를 `none`으로 설정합니다. 등록되지 않은 시리얼은 항등식입니다. `--save-config`는 선택 사항이며 새 설정 파일만 생성합니다. PC용 설정을 만들려면 기본 파일로 `--config config.json`을 지정하세요.
+- 독립 검증 결과를 보고 채택할 때 좌석 등록과 실시간 실행에서 같은 설정 파일을 지정하세요. 예를 들어 `python main.py --config "$run_dir/config.linear.json" --track-owners --registered-seat-map "$run_dir/seats.npz"`로 실행합니다. 이 때도 보정행렬, 좌석 다각형, YOLO 및 추적 설정은 기존 값을 사용합니다.
+
+구현에서 `depth_regression.py`의 `read_samples`, `fit_depth`, `compare`, `metrics`가 원본 깊이 복원, 회귀, 촬영 분리, 오차 계산을 담당합니다. `config.jetson.json`에 보관한 계수를 `camera.py`의 `depth_options`가 모드와 시리얼에 따라 선택하고, `depth_to_meters`가 역투영 직전 유효 깊이에 한 번 적용합니다. `main.py:run`과 `multiview.py:capture_projection_reference`가 이 설정을 카메라에 전달하며 `calibrate_projected`가 사용한 설정을 기록합니다. `stereo_board.py`의 `run`, `validate_calibration`과 `stereo_points.py`의 `run`, `validation_rows`, `save_evidence`가 검증 시 사용한 계수를 처리합니다.
 
 ## 체커보드 대신 RGB-D 기준점으로 보정
 

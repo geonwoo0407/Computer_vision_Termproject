@@ -1,0 +1,482 @@
+{
+  "installation": "club_room_2026-12-02",
+  "transform_file": "stereo.json",
+  "transform_sha256": "aa149a1fc68a1e721ae52a15d6a385b4bfc7b1d4b3e16f2c42407cfe128c53f9",
+  "reference_camera": "948522070995",
+  "corrected_camera": "148522071908",
+  "inputs": {
+    "validation_retry_041819.csv": {
+      "sha256": "46755b726db39ee0587f5e0afb73d116335b4c35a330c3e650898dbbfb028faf",
+      "valid_points": 624,
+      "total_points": 720,
+      "pose_median_sensor_z2_m": [
+        1.7530001401901245,
+        1.7480000257492065,
+        1.7390000820159912,
+        1.724000096321106,
+        1.7430000305175781,
+        1.7455000281333923
+      ],
+      "pose_median_span_m": 0.029000043869018555
+    },
+    "validation.csv": {
+      "sha256": "3efb4420bd1257c88c46c9489d46c4dd4c461c47b36c22f6c538553ac3781a7e",
+      "valid_points": 312,
+      "total_points": 360,
+      "pose_median_sensor_z2_m": [
+        1.7340000867843628,
+        1.7542501091957092,
+        1.7605001330375671
+      ],
+      "pose_median_span_m": 0.026500046253204346
+    }
+  },
+  "primary_train": "validation_retry_041819.csv",
+  "primary_test": "validation.csv",
+  "reference": "Camera 1 measured XYZ, in the camera 1 optical frame.",
+  "training": "Fixed rotation and translation. Fit one affine correction to camera 2 optical depth. Remove training outliers only. Compare all positive paired test depths in all modes.",
+  "coverage": {
+    "default_required_m": 0.2,
+    "default_pass": false,
+    "exploratory_min_span_m": 0.02,
+    "metric": "Range of median camera 2 depths between training board poses."
+  },
+  "pixel_metric": "Original corner pixels and ROI polygons were not saved. The primary supplementary checkerboard pixel RMSE compares camera 2 points projected into camera 1 with camera 1 pixels reconstructed from its logged XYZ and the stored intrinsics.",
+  "selected_runtime_mode": "linear",
+  "primary": {
+    "files": {
+      "validation_retry_041819.csv": {
+        "valid": 624,
+        "total": 720
+      },
+      "validation.csv": {
+        "valid": 312,
+        "total": 360
+      }
+    },
+    "training_valid": 624,
+    "training_inliers": 591,
+    "training_poses": 6,
+    "test_poses": 3,
+    "training_inlier_z_m": [
+      1.6080000400543213,
+      1.88100004196167
+    ],
+    "test_sensor_z_m": [
+      1.6250001192092896,
+      1.8870000839233398
+    ],
+    "test_valid": 312,
+    "test_positive_all_modes": 312,
+    "realsense_depth_linear": {
+      "148522071908": {
+        "a": 1.0129340076119009,
+        "b": 0.08515866201792262
+      }
+    },
+    "validation": {
+      "none": {
+        "n": 312,
+        "mean_mm": 110.62901480182649,
+        "rmse_mm": 112.2526837310696,
+        "max_mm": 160.98392844295734,
+        "bias_xyz_mm": [
+          0.08825235918090793,
+          -109.33045666798523,
+          6.181430397265346
+        ],
+        "rmse_xyz_mm": [
+          6.265590593323625,
+          111.00703976167796,
+          15.45459487316433
+        ],
+        "by_sensor_z": [
+          {
+            "range_m": [
+              1.6,
+              1.7
+            ],
+            "n": 75,
+            "mean_mm": 110.91799944292056,
+            "rmse_mm": 111.55313491675743,
+            "median_mm": 111.00926376441458,
+            "p90_mm": 125.34003201203384
+          },
+          {
+            "range_m": [
+              1.7,
+              1.8
+            ],
+            "n": 188,
+            "mean_mm": 110.68593723122635,
+            "rmse_mm": 112.81068310249849,
+            "median_mm": 109.12845992346196,
+            "p90_mm": 137.7503768208636
+          },
+          {
+            "range_m": [
+              1.8,
+              1.9
+            ],
+            "n": 49,
+            "mean_mm": 109.96829511184212,
+            "rmse_mm": 111.1686342242189,
+            "median_mm": 114.46989755685577,
+            "p90_mm": 127.37536641370603
+          }
+        ],
+        "point_reprojection_cam1": {
+          "n": 312,
+          "reference": "reconstructed_from_cam1_xyz",
+          "rmse_px": 46.61085426944626
+        }
+      },
+      "constant": {
+        "n": 312,
+        "mean_mm": 30.92910840566072,
+        "rmse_mm": 32.506568814292095,
+        "max_mm": 69.82648471498756,
+        "bias_xyz_mm": [
+          0.6264440284316455,
+          -3.3432109395588205,
+          22.706502128481798
+        ],
+        "rmse_xyz_mm": [
+          2.7454685531481475,
+          19.021950704068626,
+          26.21649881112971
+        ],
+        "by_sensor_z": [
+          {
+            "range_m": [
+              1.6,
+              1.7
+            ],
+            "n": 75,
+            "mean_mm": 28.704305345257392,
+            "rmse_mm": 30.10748913348983,
+            "median_mm": 28.77923195056164,
+            "p90_mm": 39.80928718158752
+          },
+          {
+            "range_m": [
+              1.7,
+              1.8
+            ],
+            "n": 188,
+            "mean_mm": 31.11650832272775,
+            "rmse_mm": 32.82897504646688,
+            "median_mm": 30.60551311403193,
+            "p90_mm": 44.92667994190496
+          },
+          {
+            "range_m": [
+              1.8,
+              1.9
+            ],
+            "n": 49,
+            "mean_mm": 33.61541544895965,
+            "rmse_mm": 34.72434894795295,
+            "median_mm": 34.0563423121593,
+            "p90_mm": 44.39902044091948
+          }
+        ],
+        "point_reprojection_cam1": {
+          "n": 312,
+          "reference": "reconstructed_from_cam1_xyz",
+          "rmse_px": 8.049212888900433
+        }
+      },
+      "linear": {
+        "n": 312,
+        "mean_mm": 30.924186404191097,
+        "rmse_mm": 32.52783854269075,
+        "max_mm": 70.33633288986901,
+        "bias_xyz_mm": [
+          0.6199241338830732,
+          -2.643468033007688,
+          22.769501741752126
+        ],
+        "rmse_xyz_mm": [
+          2.759205147109072,
+          18.980870339838432,
+          26.271155824549606
+        ],
+        "by_sensor_z": [
+          {
+            "range_m": [
+              1.6,
+              1.7
+            ],
+            "n": 75,
+            "mean_mm": 28.742310640192233,
+            "rmse_mm": 30.134291391338177,
+            "median_mm": 28.76530602866256,
+            "p90_mm": 39.75768064666566
+          },
+          {
+            "range_m": [
+              1.7,
+              1.8
+            ],
+            "n": 188,
+            "mean_mm": 31.035035717153267,
+            "rmse_mm": 32.77455638242916,
+            "median_mm": 30.36661954942394,
+            "p90_mm": 44.68489375714192
+          },
+          {
+            "range_m": [
+              1.8,
+              1.9
+            ],
+            "n": 49,
+            "mean_mm": 33.83849276057938,
+            "rmse_mm": 35.011628667716884,
+            "median_mm": 34.089715456534954,
+            "p90_mm": 44.86908235520335
+          }
+        ],
+        "point_reprojection_cam1": {
+          "n": 312,
+          "reference": "reconstructed_from_cam1_xyz",
+          "rmse_px": 7.920030863356517
+        }
+      }
+    },
+    "training_valid_and_inliers_by_pose": [
+      {
+        "pose": 1,
+        "valid": 120,
+        "inliers": 120
+      },
+      {
+        "pose": 2,
+        "valid": 89,
+        "inliers": 89
+      },
+      {
+        "pose": 3,
+        "valid": 115,
+        "inliers": 115
+      },
+      {
+        "pose": 4,
+        "valid": 60,
+        "inliers": 27
+      },
+      {
+        "pose": 5,
+        "valid": 120,
+        "inliers": 120
+      },
+      {
+        "pose": 6,
+        "valid": 120,
+        "inliers": 120
+      }
+    ]
+  },
+  "reverse_split_sensitivity": {
+    "files": {
+      "validation.csv": {
+        "valid": 312,
+        "total": 360
+      },
+      "validation_retry_041819.csv": {
+        "valid": 624,
+        "total": 720
+      }
+    },
+    "training_valid": 312,
+    "training_inliers": 311,
+    "training_poses": 3,
+    "test_poses": 6,
+    "training_inlier_z_m": [
+      1.6250001192092896,
+      1.8870000839233398
+    ],
+    "test_sensor_z_m": [
+      1.6080000400543213,
+      1.88100004196167
+    ],
+    "test_valid": 624,
+    "test_positive_all_modes": 624,
+    "realsense_depth_linear": {
+      "148522071908": {
+        "a": 1.000282780803655,
+        "b": 0.10644230072384624
+      }
+    },
+    "validation": {
+      "none": {
+        "n": 624,
+        "mean_mm": 146.14358482817568,
+        "rmse_mm": 205.6397388159737,
+        "max_mm": 803.0289700671829,
+        "bias_xyz_mm": [
+          2.13508050483335,
+          -104.52217391385066,
+          48.258408855031234
+        ],
+        "rmse_xyz_mm": [
+          13.919029680320119,
+          109.0305150369117,
+          173.79962480927873
+        ],
+        "by_sensor_z": [
+          {
+            "range_m": [
+              1.6,
+              1.7
+            ],
+            "n": 162,
+            "mean_mm": 134.80345172402852,
+            "rmse_mm": 179.4788303442648,
+            "median_mm": 114.90817937237497,
+            "p90_mm": 131.963931581313
+          },
+          {
+            "range_m": [
+              1.7,
+              1.8
+            ],
+            "n": 393,
+            "mean_mm": 155.7734381427176,
+            "rmse_mm": 226.69973343592753,
+            "median_mm": 110.68095956060374,
+            "p90_mm": 143.5506594413472
+          },
+          {
+            "range_m": [
+              1.8,
+              1.9
+            ],
+            "n": 69,
+            "mean_mm": 117.91995019421746,
+            "rmse_mm": 118.67129738299302,
+            "median_mm": 118.77166115274512,
+            "p90_mm": 132.91071036975322
+          }
+        ],
+        "point_reprojection_cam1": {
+          "n": 624,
+          "reference": "reconstructed_from_cam1_xyz",
+          "rmse_px": 46.73913975575634
+        }
+      },
+      "constant": {
+        "n": 624,
+        "mean_mm": 71.80225207962289,
+        "rmse_mm": 182.58110977204095,
+        "max_mm": 832.0030759477524,
+        "bias_xyz_mm": [
+          1.1503043326426128,
+          1.359124488567905,
+          65.43382714493336
+        ],
+        "rmse_xyz_mm": [
+          14.091765614994937,
+          30.783215120999238,
+          179.41481949453464
+        ],
+        "by_sensor_z": [
+          {
+            "range_m": [
+              1.6,
+              1.7
+            ],
+            "n": 162,
+            "mean_mm": 55.384608420042184,
+            "rmse_mm": 147.76009698275223,
+            "median_mm": 31.363917185889136,
+            "p90_mm": 42.36262754344231
+          },
+          {
+            "range_m": [
+              1.7,
+              1.8
+            ],
+            "n": 393,
+            "mean_mm": 85.11113183006472,
+            "rmse_mm": 209.0704535659447,
+            "median_mm": 33.79249245204151,
+            "p90_mm": 49.53925753595018
+          },
+          {
+            "range_m": [
+              1.8,
+              1.9
+            ],
+            "n": 69,
+            "mean_mm": 34.545274266991484,
+            "rmse_mm": 35.38925015751645,
+            "median_mm": 35.193107481153774,
+            "p90_mm": 43.074733268743735
+          }
+        ],
+        "point_reprojection_cam1": {
+          "n": 624,
+          "reference": "reconstructed_from_cam1_xyz",
+          "rmse_px": 7.470452297203454
+        }
+      },
+      "linear": {
+        "n": 624,
+        "mean_mm": 71.80401716366494,
+        "rmse_mm": 182.57639870534464,
+        "max_mm": 831.9764162757187,
+        "bias_xyz_mm": [
+          1.1507918902143484,
+          1.2928350125388552,
+          65.42216015466627
+        ],
+        "rmse_xyz_mm": [
+          14.090499695537488,
+          30.78079014802693,
+          179.41054077284917
+        ],
+        "by_sensor_z": [
+          {
+            "range_m": [
+              1.6,
+              1.7
+            ],
+            "n": 162,
+            "mean_mm": 55.39474182818077,
+            "rmse_mm": 147.7575893796212,
+            "median_mm": 31.339749047955202,
+            "p90_mm": 42.39064037479933
+          },
+          {
+            "range_m": [
+              1.7,
+              1.8
+            ],
+            "n": 393,
+            "mean_mm": 85.10865996225756,
+            "rmse_mm": 209.06445461684214,
+            "median_mm": 33.84213844818875,
+            "p90_mm": 49.55171874921798
+          },
+          {
+            "range_m": [
+              1.8,
+              1.9
+            ],
+            "n": 69,
+            "mean_mm": 34.55152418542632,
+            "rmse_mm": 35.395880244324786,
+            "median_mm": 35.209047649758034,
+            "p90_mm": 43.062739778990895
+          }
+        ],
+        "point_reprojection_cam1": {
+          "n": 624,
+          "reference": "reconstructed_from_cam1_xyz",
+          "rmse_px": 7.483383752383123
+        }
+      }
+    }
+  }
+}

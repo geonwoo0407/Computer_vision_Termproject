@@ -12,7 +12,7 @@ import time
 import cv2
 import numpy as np
 
-from camera import InputSourceError, MultiRealSenseSource, list_realsense_devices
+from camera import InputSourceError, MultiRealSenseSource, depth_options, list_realsense_devices
 from main import DEFAULT_CONFIG_PATH, load_config
 from stereo_geometry import StereoCalibration, ideal_pixels, load_calibration, validate_transform
 
@@ -248,6 +248,8 @@ def validation_rows(calibration, xyz, pixels, stats, packets):
             prefix = f"cam{side+1}"
             row.update({f"{prefix}_host_s": packets[side].received_monotonic,
                         f"{prefix}_depth_offset_m": packets[side].depth_offset_m,
+                        f"{prefix}_depth_gain": getattr(packets[side], "depth_gain", 1.),
+                        f"{prefix}_serial": calibration.serials[side],
                         f"{prefix}_u": pixels[side][index][0], f"{prefix}_v": pixels[side][index][1]})
             row.update({f"{prefix}_{axis}_m": value for axis, value in zip('xyz', xyz[side][index])})
             row.update({f"{prefix}_{key}": value for key, value in stats[side][index].items()})
@@ -265,6 +267,7 @@ def save_evidence(args, pairs, pixels, xyz, stats, fps, scales):
                     rgb_intrinsics={p.serial_number: asdict(p.intrinsics) for p in packets},
                     pixels=pixels, depth_statistics=stats, fps=fps, depth_scale_m=scales,
                     depth_offsets_m={p.serial_number: p.depth_offset_m for p in packets},
+                    depth_gains={p.serial_number: p.depth_gain for p in packets},
                     host_timestamps=[[p.received_monotonic for p in pair] for pair in pairs])
     arrays = dict(metadata=json.dumps(metadata, allow_nan=False),
                   xyz1=np.asarray(xyz[0]), xyz2=np.asarray(xyz[1]))
@@ -310,12 +313,14 @@ def run(args):
     print(f"Camera 1 (common): {serials[0]} | Camera 2: {serials[1]}", flush=True)
     with MultiRealSenseSource(list(serials), width=config['realsense_width'], height=config['realsense_height'],
                              fps=config['realsense_fps'], include_depth=True,
-                             depth_offsets_m=config.get('realsense_depth_offsets_m')) as cameras:
+                             **depth_options(config)) as cameras:
         fps = {s.serial: s.fps for s in cameras.sources}
         scales = {s.serial: s.depth_scale_m for s in cameras.sources}
         if checking and calibration.metadata.get('method') == 'manual_rgbd_points':
             saved_offsets = calibration.metadata.get('depth_offsets_m', {})
+            saved_gains = calibration.metadata.get('depth_gains', {})
             if any(not np.isclose(s.depth_offset_m, saved_offsets.get(s.serial, 0.0))
+                   or not np.isclose(s.depth_gain, saved_gains.get(s.serial, 1.0))
                    for s in cameras.sources):
                 raise ValueError("Depth offset changed since the RGB-D point fit. Restore its offsets "
                                  "or capture a new point calibration; do not reuse its transform.")
@@ -370,6 +375,7 @@ def run(args):
                     return within_limit
                 intrinsics = {p.serial_number: p.intrinsics for p in packets}
                 candidate = fit_points(serials, intrinsics, *xyz, fps, scales, args.max_error_mm/1000)
+                candidate.metadata['depth_gains'] = {s.serial: getattr(s, 'depth_gain', 1.) for s in cameras.sources}
                 candidate.metadata['pixels'] = dict(zip(serials, pixels))
                 candidate.metadata['depth_statistics'] = dict(zip(serials, stats))
                 candidate.metadata['first_marker_label'] = args.first_label

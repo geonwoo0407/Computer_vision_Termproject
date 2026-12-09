@@ -13,7 +13,7 @@ import warnings
 import cv2
 import numpy as np
 
-from camera import InputSourceError, MultiRealSenseSource, RealSenseSource
+from camera import InputSourceError, MultiRealSenseSource, RealSenseSource, depth_options
 from desk import REFERENCE_SAMPLES, sampled_frames
 from detector import DetectorDependencyError, VisionDetector
 from main import DEFAULT_CONFIG_PATH, load_config, show_camera_window
@@ -62,7 +62,7 @@ def capture_projection_reference(serials, config, stereo, window):
     latest = {}
     options = dict(width=config['realsense_width'], height=config['realsense_height'],
                    fps=config['realsense_fps'], include_depth=True,
-                   depth_offsets_m=config.get('realsense_depth_offsets_m'))
+                   **depth_options(config))
     with MultiRealSenseSource(list(serials), **options) as cameras:
         checked = set()
         stream = cameras.frames()
@@ -177,7 +177,8 @@ def calibrate_projected(args, config, stereo):
             break
     metadata = dict(method='rgbd_table_plane_auto_projection', source_serial=source, target_serial=target,
                     stereo_file=str(args.stereo.resolve()), T_cam1_from_cam2=stereo.cam1_from_cam2.tolist(),
-                    depth_offsets_m=offsets, stereo_metadata=stereo.metadata,
+                    depth_offsets_m=offsets, depth_gains=depth_options(config).get("depth_gains", {}),
+                    stereo_metadata=stereo.metadata,
                     rgb_intrinsics={s: asdict(stereo.get_camera_intrinsics(s)) for s in args.serials},
                     chair_region_is_estimate=True)
     args.file.parent.mkdir(parents=True, exist_ok=True)

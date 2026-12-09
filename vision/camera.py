@@ -59,16 +59,33 @@ class FramePacket:
     )
     received_monotonic: float | None = None
     depth_offset_m: float = 0.0
+    depth_gain: float = 1.0
 
 
-def depth_to_meters(raw_depth, scale_m, offset_m=0.0):
-    """Apply a software Z offset before XYZ calculation; keep missing depth missing."""
-    if not np.isfinite(offset_m):
-        raise ValueError("Depth offset must be finite.")
+def depth_options(config):
+    """Use the configured per-camera depth model when opening live streams."""
+    models = config.get("realsense_depth_linear")
+    mode = config.get("realsense_depth_mode", "linear" if models else "none")
+    if mode == "none":
+        return {}
+    if mode != "linear":
+        raise ValueError("realsense_depth_mode must be linear or none.")
+    if not isinstance(models, dict) or not models:
+        raise ValueError("Linear depth mode requires fitted per-serial a and b coefficients.")
+    if any(not isinstance(v, dict) or not {"a", "b"} <= v.keys() for v in models.values()):
+        raise ValueError("Each linear depth model requires a and b (metres).")
+    return {"depth_gains": {s: v["a"] for s, v in models.items()},
+            "depth_offsets_m": {s: v["b"] for s, v in models.items()}}
+
+
+def depth_to_meters(raw_depth, scale_m, offset_m=0.0, gain=1.0):
+    """Convert sensor units to metres, then apply a single affine model at valid pixels."""
+    if not np.isfinite(offset_m) or not np.isfinite(gain) or gain <= 0:
+        raise ValueError("Depth gain must be positive and gain/offset must be finite.")
     depth = raw_depth.astype(np.float32) * scale_m
-    if offset_m:
+    if offset_m or gain != 1:
         valid = np.isfinite(depth) & (depth > 0)
-        depth[valid] += offset_m
+        depth[valid] = depth[valid] * gain + offset_m
         depth[valid & (depth <= 0)] = 0
     return depth
 
@@ -223,6 +240,7 @@ class RealSenseSource:
         *,
         include_depth: bool = True,
         depth_offsets_m: dict[str, float] | None = None,
+        depth_gains: dict[str, float] | None = None,
     ) -> None:
         self.serial = serial
         self.camera_id = camera_id
@@ -234,6 +252,11 @@ class RealSenseSource:
         if any(not isinstance(s, str) or not np.isfinite(v)
                for s, v in self._depth_offsets_m.items()):
             raise ValueError("Depth offsets require serial strings and finite values in metres.")
+        self._depth_gains = dict(depth_gains or {})
+        if any(not isinstance(s, str) or not np.isfinite(a) or a <= 0
+               for s, a in self._depth_gains.items()):
+            raise ValueError("Depth gains require serial strings and positive finite slopes.")
+        self.depth_gain = 1.0
         self.depth_offset_m = 0.0
         self._pipeline = None
         self._align = None
@@ -288,10 +311,11 @@ class RealSenseSource:
             self.serial = device.get_info(rs.camera_info.serial_number)
             self.camera_id = self.camera_id or f"realsense_{self.serial}"
             self.depth_offset_m = float(self._depth_offsets_m.get(self.serial, 0.0)) if self.include_depth else 0.0
+            self.depth_gain = float(self._depth_gains.get(self.serial, 1.0)) if self.include_depth else 1.0
             if self.include_depth:
                 self._depth_scale = device.first_depth_sensor().get_depth_scale()
-                if self.depth_offset_m:
-                    print(f"RealSense {self.serial}: software depth offset {self.depth_offset_m:+.3f} m "
+                if self.depth_offset_m or self.depth_gain != 1:
+                    print(f"RealSense {self.serial}: corrected Z = {self.depth_gain:g} * Z {self.depth_offset_m:+g} m "
                           "(before XYZ; invalid depth unchanged)", flush=True)
             try:
                 self.usb_type = device.get_info(rs.camera_info.usb_type_descriptor)
@@ -368,7 +392,7 @@ class RealSenseSource:
             depth_timestamp_ms = None
             if depth_frame:
                 raw_depth = np.asanyarray(depth_frame.get_data())
-                depth_m = depth_to_meters(raw_depth, self._depth_scale, self.depth_offset_m)
+                depth_m = depth_to_meters(raw_depth, self._depth_scale, self.depth_offset_m, self.depth_gain)
                 depth_timestamp_ms = float(depth_frame.get_timestamp())
             rs_intrinsics = color_frame.profile.as_video_stream_profile().intrinsics
             intrinsics = CameraIntrinsics(
@@ -395,7 +419,7 @@ class RealSenseSource:
                 timestamp_domain=str(color_frame.get_frame_timestamp_domain()),
                 native_intrinsics=rs_intrinsics,
                 received_monotonic=received_monotonic,
-                depth_offset_m=self.depth_offset_m,
+                depth_offset_m=self.depth_offset_m, depth_gain=self.depth_gain,
             )
             frame_index += 1
 
@@ -435,6 +459,7 @@ class MultiRealSenseSource:
         *,
         include_depth: bool = True,
         depth_offsets_m: dict[str, float] | None = None,
+        depth_gains: dict[str, float] | None = None,
     ) -> None:
         if len(serials) < 2:
             raise ValueError("MultiRealSenseSource requires at least two serials")
@@ -450,7 +475,7 @@ class MultiRealSenseSource:
 
         self.sources = [
             RealSenseSource(serial, camera_id, width, height, fps, include_depth=include_depth,
-                            depth_offsets_m=depth_offsets_m)
+                            depth_offsets_m=depth_offsets_m, depth_gains=depth_gains)
             for serial, camera_id in zip(serials, camera_ids)
         ]
         self.width = width

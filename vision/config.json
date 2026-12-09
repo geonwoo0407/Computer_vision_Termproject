@@ -27,5 +27,9 @@
     "laptop",
     "cell phone",
     "book"
-  ]
+  ],
+  "realsense_depth_mode": "linear",
+  "realsense_depth_linear": {
+    "148522071908": {"a": 1.0129340076119009, "b": 0.08515866201792262}
+  }
 }
