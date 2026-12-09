@@ -1,84 +1,242 @@
-# SeatSense · 두 카메라로 관측하는 열람실 좌석 관리 시스템
+# SeatSense · RGB-D 기반 열람실 좌석 관리 시스템
 
-두 대의 RealSense가 같은 좌석을 앞뒤에서 관측합니다. 먼저 체커보드로 두 카메라의 상대 위치와 방향을 구하고, 독립된 자세에서 오차를 측정합니다. 그 결과로 책상 영역을 반대편 영상에 투영해 좌석 번호를 연결합니다. 실시간 관측에서는 두 시점의 RGB 증거를 좌석별로 합치고, Flask 앱에서 예약 정보와 대조해 화면과 LED에 반영합니다.
+> 컴퓨터 비전 최종 프로젝트 · 6조 **조별우승**
 
-| 작업 | 시작할 곳 |
+[GitHub 저장소](https://github.com/geonwoo0407/Computer_vision_Termproject) · [Render 배포 앱](https://hello-flask-seat.onrender.com/)
+
+SeatSense는 열람실의 **미예약 착석**, **장시간 이석**, **소지품을 이용한 좌석 점유**를 줄이기 위한 시스템입니다. RealSense D435i 두 대가 같은 좌석을 다른 시점에서 관측하고, Jetson이 사람·소지품·좌석 상태를 판단합니다. Flask 서버는 이 관측값을 예약 정보와 결합해 학생·관리자 앱과 좌석 LED에 실시간으로 반영합니다.
+
+## 프로젝트 한눈에 보기
+
+| 구분 | 구현 내용 |
 | --- | --- |
-| 카메라 설치, 스테레오 보정, 오차 검증, 좌석 ROI 등록 | [현장 캘리브레이션 절차](vision/CALIBRATION.md) |
-| PC·Jetson 환경 설정, YOLO 실행과 RGB-D 관측 | [비전 모듈](vision/README.md) |
-| 웹앱과 ESP32 좌석 LED 연결 | [LED 연동](seat_led/README.md) |
+| 입력 | RealSense D435i 2대의 RGB-D, 좌석 예약·반납 요청 |
+| 비전 처리 | YOLO11n 객체 검출, Depth 3D 좌표, 좌석 ROI, 상판 변화 감지, 사람 추적·소지품 Owner ID |
+| 서버 | Flask + SQLite, 288석 예약·감지 상태, SSE 실시간 갱신, Web Push |
+| 사용자 화면 | 학생: 회원가입·예약·이동·반납 / 관리자: 미예약·이석·반납 대기 확인 |
+| 하드웨어 출력 | 미예약 착석 시 Jetson → BLE → ESP32 → NeoPixel LED 점등 |
+| 배포 | GitHub `main` → Render Blueprint → Gunicorn/HTTPS/PWA |
 
-## Ubuntu에서 실행
+```mermaid
+flowchart LR
+    C[RealSense D435i × 2] -->|USB 3 · RGB-D| V[Jetson Orin Nano<br/>YOLO · Depth · Tracking · ROI]
+    V -->|HTTPS POST /api/action| S[Flask API + SQLite]
+    S <-->|SSE /api/live<br/>예약·이동·반납| W[학생·관리자 PWA]
+    S -->|Web Push| W
+    S -->|GET /api/live| L[Jetson LED Bridge]
+    L -->|BLE| E[ESP32 + NeoPixel Ring]
+```
+
+실험에서는 예약/미예약 착석, 짐을 두고 이석, 짐 없이 퇴실, 인접 좌석 소지품 경고를 카메라·앱·LED 화면으로 대조했습니다. 독립 검증점 312개에서 카메라 2 Depth 선형 보정 후 평균 3D 오차는 **110.63 mm → 30.92 mm**, 재투영 RMSE는 **46.61 px → 7.92 px**로 감소했습니다. 이 결과는 해당 실험 배치에 대한 값이며 카메라를 재설치하면 다시 보정해야 합니다.
+
+## 저장소 구성
+
+| 경로 | 역할 |
+| --- | --- |
+| [`app.py`](app.py) | Flask 앱 생성, SQLite 스키마, 로그인, 좌석 API, SSE, 학생·관리자·시연 라우트 |
+| [`seat_policy.py`](seat_policy.py) | 짐 유무에 따른 복귀 알림·반납 대기 시간 정책 |
+| [`seat_push.py`](seat_push.py) | VAPID 키, 기기 구독, Web Push 작업 관리 |
+| [`templates/`](templates) · [`static/`](static) · [`manifest.webmanifest`](manifest.webmanifest) | 학생·관리자 UI, 좌석 배치도, Service Worker, PWA 설정 |
+| [`vision/main.py`](vision/main.py) · [`camera.py`](vision/camera.py) · [`detector.py`](vision/detector.py) · [`depth.py`](vision/depth.py) | RGB-D 입력, YOLO 추론, bbox Depth 및 3D 좌표 |
+| [`vision/person_tracking.py`](vision/person_tracking.py) · [`person_reid.py`](vision/person_reid.py) · [`shared_ownership.py`](vision/shared_ownership.py) | Optical Flow·외형 특징 기반 추적, 두 시점 ID 통합, 소지품 소유 관계 |
+| [`vision/stereo_board.py`](vision/stereo_board.py) · [`stereo_geometry.py`](vision/stereo_geometry.py) · [`roi_projection.py`](vision/roi_projection.py) | 체커보드 스테레오 보정, 공통 좌표계 변환, ROI 투영 |
+| [`vision/multiview.py`](vision/multiview.py) · [`seat_fusion.py`](vision/seat_fusion.py) · [`seat_app.py`](vision/seat_app.py) | 두 카메라 좌석 관측 통합, 안정화, Flask API 전송 |
+| [`vision/config.json`](vision/config.json) · [`config.jetson.json`](vision/config.jetson.json) | PC CPU용 설정과 Jetson TensorRT용 설정 |
+| [`vision/calibration_results/`](vision/calibration_results) | 스테레오 변환, Depth 회귀, 독립 검증 결과 |
+| [`seat_led/`](seat_led) | Jetson SSE→BLE 브리지, ESP32 펌웨어, 좌석→LED 매핑 |
+| [`render.yaml`](render.yaml) | Render 빌드·Gunicorn 실행·환경변수·health check 정의 |
+| `test_*.py` · [`vision/tests/`](vision/tests) · [`seat_led/tests/`](seat_led/tests) | 앱 동시성·정책, 비전 회귀, Flask→LED 연동 검증 |
+
+상세 문서: [현장 캘리브레이션](vision/CALIBRATION.md) · [비전 모듈](vision/README.md) · [Jetson·ESP32 LED 연동](seat_led/README.md) · [테스트 결과](TEST_RESULTS.md)
+
+## 환경 구성
+
+전체 시스템은 하나의 프로세스가 아니라 웹 서버, 비전, LED 제어 환경으로 나뉘어 실행됩니다.
+
+| 환경 | 필요 조건 | 설치 파일 | 용도 |
+| --- | --- | --- | --- |
+| 웹앱 로컬 | Python 3.10 이상, Windows/Ubuntu | `requirements.txt` | UI·API·SQLite·PWA 개발 |
+| 비전 PC | Python 3.10 이상, 선택적 RealSense | `requirements.txt` + `vision/requirements.txt` | CPU 추론, 녹화 영상, 캘리브레이션 |
+| Jetson 현장 시스템 | JetPack 6, Ubuntu 22.04, Python 3.10, CUDA 12.6 | `vision/requirements.jetson.txt` | RealSense 2대, TensorRT FP16 추론 |
+| LED 제어 | Jetson BlueZ + ESP32 DevKitC V4 | `seat_led/requirements.txt` + Arduino 펌웨어 | SSE 상태를 BLE LED 명령으로 변환 |
+| 웹앱 배포 | Render Web Service | `render.yaml` | 공개 HTTPS 접속과 Web Push |
+
+### 1. 저장소 복제
+
+```bash
+git clone https://github.com/geonwoo0407/Computer_vision_Termproject.git
+cd Computer_vision_Termproject
+```
+
+### 2. 웹앱만 로컬 실행 (선택·개발용)
+
+현재 최종 시연·제출 앱은 [Render 배포 주소](https://hello-flask-seat.onrender.com/)를 사용합니다. 아래 로컬 실행은 코드 수정·단위 테스트·오프라인 개발을 위한 선택 절차입니다.
+
+Ubuntu/Linux:
 
 ```bash
 python3 -m venv .venv-linux
 source .venv-linux/bin/activate
-pip install -r requirements.txt
-export SEAT_ADMIN_PASSWORD='030407'
+python -m pip install -r requirements.txt
+export SEAT_ADMIN_PASSWORD='change-this-password'
 python app.py
 ```
 
-브라우저에서 `http://127.0.0.1:5000`을 엽니다. 학생은 **회원가입**에서 학번, 이름, 비밀번호를 등록하면 바로 로그인됩니다. 이후에는 **로그인**에서 학번으로 같은 계정의 예약을 이용합니다. 비로그인 상태에서도 잔여좌석과 배치도를 볼 수 있습니다.
-과제 로컬 시연의 관리자 로그인은 아이디 `admin`, 비밀번호 `030407`입니다. 이 비밀번호는 제출물 시연에만 사용하고, 공개 Render 배포에서는 반드시 다른 비밀번호를 설정하세요.
-
-## Render에 시험 배포
-
-이 프로젝트에는 Render 배포 설정인 `render.yaml`이 포함되어 있습니다. 배포하면
-PC를 끈 상태에서도 Render가 제공한 HTTPS 주소로 휴대폰에서 접속할 수 있습니다.
-
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/geonwoo0407/Computer_vision_Termproject)
-
-1. 위 **Deploy to Render** 버튼을 누르거나 Render Dashboard에서
-   **New > Blueprint**를 선택하고 `Computer_vision_Termproject` 저장소를 연결합니다.
-   `.gitignore`에 의해 가상환경, 로컬 SQLite DB, 세션 비밀키는 업로드되지 않습니다.
-2. Blueprint가 `render.yaml`을 읽으면 `SEAT_ADMIN_PASSWORD`에 관리자 화면에서
-   사용할 새 비밀번호를 입력합니다. 이 값은 코드나 GitHub에 적지 않습니다.
-3. 배포가 끝나면 표시되는 `https://...onrender.com` 주소를 휴대폰에서 엽니다.
-   학생 화면은 `/`, 관리자 화면은 `/admin`, 시연 화면은 `/demo`입니다.
-4. 상단 **로그인**의 학번 칸에 `admin`을 입력하면 관리자 계정으로 로그인합니다. 비밀번호는 2단계에서 입력한
-   `SEAT_ADMIN_PASSWORD`입니다.
-
-Render 무료 Web Service는 시험용입니다. 일정 시간 요청이 없으면 정지되어 첫 접속이
-느릴 수 있고, 재시작·재배포 때 로컬 SQLite 데이터가 초기화될 수 있습니다. 따라서
-이 배포에서는 휴대폰 독립 접속과 화면/API 동작만 확인합니다. 실제 예약 데이터를
-보존하는 운영 단계에서는 PostgreSQL로 이전하거나 유료 Persistent Disk를 붙이고
-`SEAT_DATABASE=/var/data/seats.db`를 설정해야 합니다.
-
-## Windows에서 웹앱 실행
-
-VS Code에서 프로젝트 최상위 폴더를 열고 PowerShell에서 실행합니다. 처음 실행할 때는 가상환경을 만듭니다.
+Windows PowerShell:
 
 ```powershell
-py -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:SEAT_ADMIN_PASSWORD = '030407'
+$env:SEAT_ADMIN_PASSWORD = 'change-this-password'
 .\.venv\Scripts\python.exe app.py
 ```
 
-브라우저에서 `http://127.0.0.1:5000`을 엽니다. 휴대폰은 같은 네트워크에서 `http://노트북IPv4주소:5000`으로 접속합니다. Windows에서는 `ipconfig`로 주소를 확인할 수 있습니다.
+로컬 개발을 할 때만 `http://127.0.0.1:5000`으로 접속합니다. 학생은 학번·이름·비밀번호로 가입하고, 관리자는 아이디 `admin`과 위에서 지정한 `SEAT_ADMIN_PASSWORD`로 로그인합니다. 첫 실행 시 `instance/seats.db`와 세션 서명 키가 자동 생성되며 `.gitignore`에서 제외됩니다.
 
-## 관리자 인증과 데이터 보존
+| 주소 | 용도 |
+| --- | --- |
+| `/` | 학생 좌석 조회·예약·이동·반납 |
+| `/admin` | 관리자 좌석 상태·반납 대기 관리 |
+| `/admin/students` | 학생 계정 검색 |
+| `/demo` | 수동 시연 모드 / 카메라 API 모드 전환 |
+| `/health` | 배포 health check |
+| `/api/seats`, `/api/live`, `/api/action` | 스냅샷, SSE, 상태 변경 API |
 
-서버를 시작하기 전에 같은 PowerShell 창에서 다음 명령으로 관리자 비밀번호를 지정합니다. 통합 로그인에서 admin과 지정한 비밀번호로 접속하세요. 관리자용 API를 직접 호출할 때는 HTTPS에서 HTTP Basic 인증을 함께 보냅니다. 아래 카메라 입력 예제에도 인증이 필요합니다.
+현재 학생·관리자 휴대폰 접속, PWA 설치, Web Push, Jetson 카메라 연동은 모두 `https://hello-flask-seat.onrender.com`을 기준으로 합니다.
 
-```powershell
-$env:SEAT_ADMIN_PASSWORD = '030407'
+### 3. PC 비전 환경
+
+로컬 웹앱 가상환경에 비전 의존성을 추가합니다. Linux CPU 환경은 CPU용 PyTorch를 먼저 설치하면 불필요한 CUDA 패키지를 피할 수 있습니다.
+
+```bash
+source .venv-linux/bin/activate
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+python -m pip install -r vision/requirements.txt
+
+# 카메라 없이 두 시점→앱 연동 시연
+python vision/demo_local.py
+
+# RealSense를 사용할 때만
+python -m pip install 'pyrealsense2>=2.54'
+python vision/main.py --list-cameras
 ```
 
-기존 서버를 중지하고 instance 폴더를 백업한 뒤 실행하면 예약 이력(reservations)과 요청 결과(receipts) 테이블이 자동 생성됩니다. 기존 활성 좌석은 그대로 가져오며 알 수 없는 과거 생성·변경 시각은 비워 둡니다. 운영 환경은 지속 저장되는 DB와 같은 서명 키 파일을 사용하고 HTTPS와 SSE 스트리밍을 지원해야 합니다. 같은 학생 계정으로 로그인하면 다른 기기에서도 본인 예약을 확인할 수 있습니다.
+Windows 64-bit Python 3.12는 `vision` 폴더의 `setup_windows.cmd`가 별도 `vision/.venv`를 구성합니다. YOLO11n 가중치는 첫 실행 시 자동 다운로드되므로 최초 1회는 인터넷 연결이 필요합니다.
 
-## 구현 범위
-학생/관리자/시연 화면은 같은 SQLite DB를 사용합니다. 서버가 SSE(/api/live)로 변경된 상태를 각 접속자에게 전달하고, 연결 복구 시 1초부터 최대 30초까지 간격을 늘려 재시도합니다. 새로고침과 서버 재시작 후에도 데이터와 부재 시작 시각이 유지됩니다. instance/seats.db는 첫 실행 때 생성됩니다.
-좌석은 1~288번입니다. 배치도 왼쪽은 위에서부터 12·13번, 11·14번 순서입니다. 배치도를 좌우로 끌어 이동하고 배치도 위에서 휠로 확대·축소합니다. 학생 좌석표는 **이용 가능(파랑) / 이용 중(빨강)** 두 상태를 표시합니다. 관리자는 착석, 자리비움, 반납 대기, 소지품 정리를 구분하며 예약자의 이름도 확인할 수 있습니다. 사람이 이용하다 떠난 자리비움과 처음부터 사람 없이 놓인 짐은 구분합니다. 이용 이력 없는 미예약 좌석의 짐만 감지된 첫 3초는 관리자에게 확인 중, 학생에게 이용 가능입니다. 이후에도 학생은 이용 가능이며 예약 전에 소지품 안내를 확인해야 합니다. 짐의 카메라 owner가 다른 좌석에 착석한 사람과 연결된 경우도 학생에게 이용 가능으로 표시하고 예약 시 해당 좌석 번호를 안내합니다. 같은 구역에 사람이 있거나 예약·반납 대기·정리 상태이면 이용 중을 우선합니다.
-학생 홈에서 **좌석배정 → 2F 일반열람실2 → 좌석 선택 → 배정**으로 예약합니다. 홈의 **좌석배정표**에서 같은 배정표를 다시 조회하고, 반납 확인 또는 선호좌석 등록을 할 수 있습니다. 선호좌석은 열람실 선택 화면에서 열 수 있습니다. 출입구는 144번과 145번 사이 통로 하단에 있습니다. 배정표의 배정시간은 서버의 예약 생성 시각을 한국 시간으로 표시합니다. 홈 엠블렘 출처는 [서울과학기술대학교 UI 안내](https://www.seoultech.ac.kr/intro/symbol/logo/emblem/)입니다.
+```powershell
+cd vision
+.\setup_windows.cmd
+.\run_windows.cmd --list-cameras
+.\run_windows.cmd
+```
 
-학생은 로그인 후 예약·이동·반납을 할 수 있습니다. 서버가 서명된 세션의 계정으로 예약 소유권을 확인합니다. 관리 및 시연 작업은 관리자 인증이 필요합니다.
-관리자 메뉴의 **학생정보**에서 가입한 학생의 이름(부분 일치) 또는 학번(정확히 일치)을 검색할 수 있습니다. 예약 권한 부여/예약자 지정 시 가입한 학생의 학번를 입력합니다. 권한 해제는 기존처럼 관리자가 수행할 수 있습니다.
-카메라 입력, 스테레오 보정, 좌석별 RGB 관측은 `vision/`에서 실행합니다. Jetson의 물리 LED 출력은 앱의 최종 점유·예약 상태를 읽는 별도 프로그램에서 제어합니다. [Jetson·ESP32 연동 안내](seat_led/README.md)
+카메라를 고정한 뒤 **스테레오 보정 → 독립 오차 검증 → 좌석 ROI·빈 상판 등록 → 실시간 관측** 순서로 진행합니다. 생성된 `stereo.json`과 `seats.npz`는 해당 카메라 시리얼·구도에 종속됩니다. 자세한 명령과 GUI 조작법은 [현장 캘리브레이션 절차](vision/CALIBRATION.md)를 따릅니다.
+
+### 4. Jetson Orin Nano 운영 환경
+
+Jetson은 PC용 `.venv-linux`와 분리한 `.venv-jetson`을 사용합니다. JetPack 6 / CUDA 12.6 / Python 3.10 환경에서 해당 Jetson의 TensorRT 10.3으로 엔진을 생성합니다.
+
+```bash
+python3 -m venv --without-pip --system-site-packages .venv-jetson
+.venv-linux/bin/python -m pip --python .venv-jetson/bin/python install -r vision/requirements.jetson.txt
+
+# 현재 Jetson에 맞는 FP16 TensorRT 엔진 생성
+./vision/run_jetson.sh export
+
+# 연결 카메라와 백엔드 확인
+./vision/run_jetson.sh main --list-cameras
+./vision/run_jetson.sh main
+```
+
+TensorRT 엔진은 GPU·JetPack·TensorRT 버전에 종속되므로 실제 Jetson에서 생성해야 합니다. `run_jetson.sh`는 CUDA/cuDSS 경로와 `config.jetson.json`을 함께 적용하며, TensorRT 로드에 실패하면 CPU로 조용히 전환하지 않고 종료합니다. 세부 설정과 벤치마크는 [비전 모듈 문서](vision/README.md)에 있습니다.
+
+### 5. ESP32·LED 환경
+
+ESP32에는 `seat_led/firmware/SeatSenseRing/SeatSenseRing.ino`를 업로드합니다. 기준 개발 환경은 ESP32 by Espressif Systems 3.3.7, Adafruit NeoPixel 1.15.6이며 GPIO18의 3.3 V 데이터 신호는 로직 레벨 변환 후 LED DIN에 입력합니다.
+
+```bash
+sudo apt update
+sudo apt install python3-venv bluez rfkill
+.venv-linux/bin/python -m pip install -r seat_led/requirements.txt
+
+.venv-linux/bin/python -m seat_led.jetson_led scan
+cp seat_led/config.example.json seat_led/config.local.json
+# config.local.json의 ESP32 MAC, 좌석 번호, 링 번호를 현장 구성으로 수정
+.venv-linux/bin/python -m seat_led.jetson_led test-ring \
+  --config seat_led/config.local.json --device esp32-a --ring 1
+```
+
+배선, BLE 트러블슈팅, 링 매핑 규칙은 [Jetson·ESP32 LED 연동 안내](seat_led/README.md)를 확인합니다.
+
+## Render 배포
+
+현재 웹앱: **<https://hello-flask-seat.onrender.com/>**
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/geonwoo0407/Computer_vision_Termproject)
+
+`render.yaml`은 GitHub `main` 브랜치의 웹앱을 다음과 같이 배포합니다.
+
+1. Render Dashboard에서 **New → Blueprint**를 선택하고 이 저장소를 연결합니다.
+2. `pip install -r requirements.txt`로 Flask, pywebpush, Gunicorn을 설치합니다.
+3. Gunicorn `gthread`, worker 1개, thread 16개로 실행합니다. worker를 1개로 유지해 SQLite 쓰기와 프로세스 내 SSE 알림을 하나의 상태로 유지합니다.
+4. Render가 `/health`로 DB 접속 가능 여부를 확인한 뒤 HTTPS URL을 공개합니다.
+
+| 환경변수 | 필수 여부 | 설명 |
+| --- | --- | --- |
+| `SEAT_ADMIN_PASSWORD` | 필수 | Render 비밀 환경변수로 직접 입력. GitHub에 커밋하지 않음 |
+| `FLASK_SECRET_KEY` | 필수 | Blueprint가 임의 값을 생성. 배포 간 세션 유지에 사용 |
+| `SEAT_PUBLIC_URL` | Web Push 시 필수 | VAPID subject이며 현재 Render URL로 설정 |
+| `SESSION_COOKIE_SECURE` | 배포 시 필수 | HTTPS에서만 세션 쿠키를 전송 |
+| `SEAT_DATABASE` | 선택 | 미지정 시 `instance/seats.db`; 영구 디스크 사용 시 예: `/var/data/seats.db` |
+| `PORT` | Render가 설정 | Gunicorn/Flask 바인드 포트 |
+
+Render에 배포되는 것은 **Flask 웹/UI/API**입니다. RealSense 캡처·TensorRT 추론·BLE 제어는 현장 Jetson에서 실행되고 HTTPS API로 배포 앱과 연동합니다. free plan의 서비스가 휴면 상태였다면 첫 접속이 느릴 수 있습니다. 또한 로컬 SQLite는 재배포·재생성 시 유실될 수 있으므로 공개 배포는 시연용입니다. 운영 시에는 Render Persistent Disk를 붙이고 `SEAT_DATABASE=/var/data/seats.db`를 설정하거나, PostgreSQL 지원을 추가하는 코드·스키마 마이그레이션이 필요합니다. 예약, 계정, VAPID 키, Push 구독 정보는 모두 같은 DB에 저장됩니다.
+
+## 앱 연동 방식
+
+| 보내는 쪽 | 받는 쪽 | 인터페이스 | 내용 |
+| --- | --- | --- | --- |
+| 비전 프로세스 | Flask | `POST /api/action` | `seat_id`, `occupied`, `belongings`, 이탈 경과 시간, 선택적 Owner ID |
+| 학생·관리자 브라우저 | Flask | `POST /api/action` | 예약·이동·반납·관리자 확인 |
+| Flask | 브라우저 | `GET /api/live` (SSE) | 288석 스냅샷과 revision을 즉시 전파 |
+| Flask | 휴대폰 | Web Push | 짐 있음 17초 / 짐 없음 5초 복귀 알림 |
+| LED 브리지 | Flask | `GET /api/live` | 점유·예약 최종 상태를 읽기 전용으로 구독 |
+| Jetson LED 브리지 | ESP32 | BLE GATT | 좌석에 매핑된 링 ON/OFF 명령 |
+
+비전 프로세스는 원격 서버에 **영상을 업로드하지 않고**, 좌석별 안정화된 상태와 추적 ID만 전송합니다. 현재 시연 환경에서는 Render HTTPS URL을 사용하며, Jetson의 `SEAT_ADMIN_PASSWORD`는 Render에 설정한 관리자 비밀번호와 같아야 합니다.
+
+전체 연동 실행 순서:
+
+```bash
+# Jetson 터미널 1 · 두 카메라 추적·Owner ID·좌석 상태 전송
+# output/reading_room/seats.npz는 현장에서 생성한 실제 등록 파일 경로로 교체
+export SEAT_ADMIN_PASSWORD='same-password-as-render'
+./vision/run_jetson.sh main --track-owners \
+  --registered-seat-map output/reading_room/seats.npz \
+  --app-url https://hello-flask-seat.onrender.com
+
+# Jetson 터미널 2 · config.local.json의 app_url도 Render URL로 설정
+# 먼저 물리 LED 없이 확인한 뒤 --dry-run을 제거
+.venv-linux/bin/python -m seat_led.jetson_led watch \
+  --config seat_led/config.local.json --dry-run
+```
+
+관리자로 `https://hello-flask-seat.onrender.com/demo`에 접속해 **카메라 API 모드**를 선택합니다. `seat_led/config.local.json`의 `app_url`도 `https://hello-flask-seat.onrender.com`으로 설정합니다. 로컬 Flask 실행은 위의 선택·개발용 절차에서만 사용합니다.
+
+서버를 재시작해도 동일 사용자의 예약을 유지하려면 SQLite DB와 세션 서명 키를 함께 보존해야 합니다. 기존 DB는 시작 시 누락된 테이블·열을 추가하는 방식으로 마이그레이션하며 기존 예약과 감지값을 초기화하지 않습니다.
+
+## 현재 구현 범위
+
+- 학생·관리자·시연 화면은 같은 SQLite DB를 사용하며, SSE로 새로고침 없이 상태를 공유합니다.
+- 학생은 로그인 후 본인 예약만 예약·이동·반납할 수 있고, 관리자 작업과 카메라 입력은 별도 인증을 요구합니다.
+- 학생 화면은 이용 가능/이용 중으로 단순화하고, 관리자 화면은 착석·미예약·자리비움·소지품·반납 대기를 구분합니다.
+- 카메라 Owner ID는 실제 신원이나 학생 계정을 추정하지 않고, 두 시점의 같은 사람과 소지품을 연결하는 임시 추적 식별자로만 사용합니다.
+- 열람실 카메라 각도·가림·낮은 FPS에 따라 검출과 Track ID가 끊길 수 있으며, 카메라 재설치 시 캘리브레이션과 ROI를 다시 등록해야 합니다.
+- 홈 엠블렘 출처는 [서울과학기술대학교 UI 안내](https://www.seoultech.ac.kr/intro/symbol/logo/emblem/)입니다.
 
 ## 상태 판정
 
-최종 그림의 주황색 시간을 적용합니다. 모든 이탈 시간은 **사람이 좌석 구역을 벗어난 첫 관측** 기준입니다. 시간 설정은 `seat_policy.py`에 있습니다.
+최종 발표 시연에서 사용한 시간 정책입니다. 모든 이탈 시간은 **사람이 좌석 구역을 벗어난 첫 관측** 기준이며, 설정값은 `seat_policy.py`에 있습니다.
 
 | 상황 | 예약 | 학생 화면 | 관리자 화면 | 알림·처리 | LED |
 | --- | --- | --- | --- | --- | --- |
@@ -124,19 +282,26 @@ $env:SEAT_ADMIN_PASSWORD = '030407'
 GET /api/seats, GET /api/live는 좌석별 예약자 이름을 제외한 상태를 반환합니다. 로그인한 학생 자신의 이름은 viewer_name에 담깁니다. 관리자 인증 후 ?view=admin을 사용하면 예약자 이름(owner_name)을 조회합니다. server_time은 Unix 초입니다.
 POST /api/action : JSON 객체. 모든 변경은 SQLite 트랜잭션으로 직렬화합니다.
 
-카메라 입력을 쓰려면 /demo에서 '카메라 API 모드'로 전환합니다. 자동으로 카메라를 연결하거나 인식을 시작하는 기능은 아닙니다.
+카메라 입력을 쓰려면 `/demo`에서 **카메라 API 모드**로 전환합니다. 이 버튼은 서버가 카메라 입력을 받도록 모드만 바꾸며, 실제 카메라 연결·인식은 `vision/`의 프로세스를 별도로 실행해야 합니다. 관리자 API는 `admin` 계정의 HTTP Basic 인증을 요구합니다.
 ```python
-import json, urllib.request
+import base64, json, os, urllib.request
+
 payload = {'action':'detect', 'source':'camera', 'seat_id':1,
            'occupied':True, 'belongings':False}
-req = urllib.request.Request('http://127.0.0.1:5000/api/action',
-    data=json.dumps(payload).encode(), headers={'Content-Type':'application/json'})
+token = base64.b64encode(
+    f"admin:{os.environ['SEAT_ADMIN_PASSWORD']}".encode()
+).decode()
+req = urllib.request.Request('https://hello-flask-seat.onrender.com/api/action',
+    data=json.dumps(payload).encode(), headers={
+        'Content-Type':'application/json',
+        'Authorization':'Basic ' + token,
+    })
 with urllib.request.urlopen(req) as response:
     print(response.read().decode())
 ```
 seat_id는 1~288 정수. occupied와 belongings는 반드시 JSON true/false. 선택 필드 absence_seconds는 카메라가 확인한 현재 연속 이탈 경과 초(유한한 0~86400 숫자)입니다. 생략 시 서버 수신 시각부터 셉니다.
 카메라 프로그램에서 순간적인 오검출을 안정화한 결과를 보내야 합니다. 서버는 받은 결과를 즉시 적용합니다. 입력 중단 시 마지막 상태를 유지하고 관리자에 마지막 입력 시각을 표시합니다.
-belongings는 해당 좌석에서 감지된 짐의 유무입니다. 현재 프로젝트의 카메라 송신기는 occupied/belongings만 보내므로 owner 자동 연결은 아직 동작하지 않습니다.
+`belongings`는 해당 좌석에서 감지된 짐의 유무입니다. `multiview.py`의 기본 좌석 관측은 `occupied`/`belongings`를 전송하고, `main.py --track-owners`의 추적 경로는 확정된 Owner ID가 있을 때 아래 선택 필드를 함께 전송합니다.
 owner 추적 결과를 보내는 입력에서는 detect에 선택 필드 occupant_owner_id(착석한 사람의 카메라 owner), belongings_owner_id(짐 소유자의 카메라 owner)를 함께 보냅니다. 두 값은 같은 추적 ID 체계를 사용해야 하며 예약 계정 owner_id와는 별개입니다. 필드 생략은 기존 값 유지, null은 연결 해제입니다. occupied=false면 occupant_owner_id, belongings=false면 belongings_owner_id도 초기화됩니다. 추적 ID가 바뀌거나 연결이 해제되면 감지 여부가 같더라도 새 입력을 보내야 합니다.
 서버는 짐만 있는 좌석의 belongings_owner_id가 다른 occupied 좌석의 occupant_owner_id와 같을 때 belongings_owner_elsewhere=true와 해당 좌석 번호 목록 belongings_owner_seat_ids를 반환합니다. 학생이 예약하려고 누르면 "8번 좌석 이용자의 소지품이 놓여 있습니다."처럼 번호를 안내하고 "그럼에도 예약하겠습니다" 버튼으로 확인받습니다. 원본 owner ID는 학생 API에 공개하지 않습니다. 사람의 실제 신원이나 예약 계정을 추정하지 않습니다.
 belongings_pending_until은 짐만 있는 상태의 첫 수신 시점 + 3초(Unix 초)입니다. 반복 입력/새로고침으로 연장되지 않으며 짐이 사라지거나 사람이 앉으면 초기화됩니다. 학생 및 관리자 화면은 추가 SSE 입력이 없어도 기한에 맞춰 표시를 갱신합니다. 카메라 자체의 감지 안정화 시간은 이 3초와 별도입니다.
@@ -146,10 +311,24 @@ belongings_pending_until은 짐만 있는 상태의 첫 수신 시점 + 3초(Uni
 입력 모드는 중복 입력 방지용이며 보안 인증 수단이 아닙니다. 네트워크 지연으로 순서가 뒤바뀌지 않도록 카메라 클라이언트는 요청을 순차 전송하세요.
 
 ## 테스트
-```powershell
-.\.venv\Scripts\python.exe -m unittest -v
+
+각 모듈의 의존성을 설치한 환경에서 실행합니다.
+
+```bash
+# Flask 앱·좌석 정책·DB 동시성
+python -m unittest -v
+
+# 카메라 없이 비전 단위·회귀 테스트 (프로젝트 루트에서)
+(cd vision && python -m unittest discover -s tests -v)
+
+# 임시 Flask 서버→LED 브리지 연동
+python -m unittest discover -s seat_led/tests -v
+
+# 브라우저 예약·Push 로직 (Node.js가 있을 때)
+node --test tests/*.cjs
 ```
-예약/미예약 수명주기, 타이머 유지/복귀, 권한 전환, 짐만 감지, 입력 검증, 모드 분리, 데이터 영속성, 페이지 응답을 검사합니다.
+
+실물 RealSense FPS·가림, ESP32 BLE 스캔·링 점등, 휴대폰 Push 수신은 로컬 자동 테스트가 아니라 해당 하드웨어와 배포 환경에서 별도로 확인합니다.
 
 
 ## 예약 데이터 저장
@@ -191,7 +370,7 @@ API 예: {"action":"move","seat_id":1,"target_id":12}. 예약 주인이 다르�
 ## PWA 설치 안내
 프로젝트에 manifest, 앱 아이콘, 설치 스크립트와 service worker를 추가했습니다. 앱을 여는 화면은 설치돼도 좌석 조회/예약은 Flask 서버가 켜져 있고 네트워크에 연결돼야 작동합니다. 학생 시작 화면과 정적 파일을 오프라인 보관하며 좌석 데이터/기능은 오프라인에서 동작하지 않습니다.
 
-휴대폰에 설치하려면 모바일 브라우저에서 앱에 HTTPS 주소로 접속해야 합니다. 같은 Wi-Fi에서 노트북 주소 http://노트북IP:5000 으로 접속하는 방식은 개발 테스트에는 쓸 수 있지만, 휴대폰에서 service worker가 필요한 PWA 설치 조건을 만족하지 않을 수 있습니다. 이 경우 HTTPS 주소로 배포하거나 안전한 HTTPS 터널을 준비해야 합니다. 앱을 어디서나 쓰게 하려면 Flask 서버와 SQLite DB를 인터넷에서 계속 실행되는 호스팅으로 옮깁니다. 무료 호스팅은 파일 시스템이 초기화될 수 있으므로 SQLite 지속 저장 지원을 먼저 확인하세요.
+휴대폰에 설치하려면 모바일 브라우저에서 앱의 HTTPS 주소로 접속해야 합니다. 같은 Wi-Fi의 `http://노트북IP:5000`은 개발 테스트에는 쓸 수 있지만, 휴대폰 Service Worker·PWA 설치·Web Push 조건을 만족하지 않을 수 있습니다. 현재는 위 Render HTTPS 배포로 접속할 수 있으며, 예약·계정·Push 구독을 장기 보존하려면 영구 디스크를 추가해야 합니다.
 
 - Android/Chrome: HTTPS 접속 후 화면의 '앱 설치' 버튼 또는 브라우저 메뉴의 '앱 설치'를 선택합니다.
 - iPhone/Safari: 공유 메뉴 → '홈 화면에 추가'를 선택합니다. 홈 화면에 추가 옵션이 표시되지 않으면 HTTPS로 접속했는지 확인합니다.
